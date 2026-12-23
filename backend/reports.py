@@ -52,7 +52,7 @@ def selection(owner, f, personal=False):
     return " from games g left join jobs j on g.active=j.id where " + " and ".join(where), args
 
 
-SUMMARY = """g.id,g.opponent,g.opening,g.white,g.black,g.wr,g.br,g.control,g.pool,g.side,g.outcome,g.result,g.reason,g.date,g.ended,g.total,g.rated,g.reviewed,g.source,g.active,coalesce(j.status,'new') status,j.done"""
+SUMMARY = """g.id,g.opponent,g.opening,g.white,g.black,g.wr,g.br,g.control,g.pool,g.side,g.outcome,g.result,g.reason,g.date,g.ended,g.total,g.rated,g.reviewed,g.source,g.active,coalesce(j.status,'new') status,j.done,json_extract(j.config,'$.settings.preset') preset,(select state from enrollment e where e.game=g.id) enrollment,(select q.status from jobs q join enrollment e on e.requested=q.id where e.game=g.id and q.id is not g.active) upgrade"""
 
 
 def library(c, f):
@@ -92,6 +92,22 @@ def summary(scores, total):
     }
 
 
+def progress(c, g):
+    reviews = rows(
+        c,
+        """select id,status,done,total,error,delivered,stop_reason,json_extract(config,'$.settings.preset') preset,json_extract(config,'$.policy.version') policy,json_extract(config,'$.nodes') nodes from jobs where game=? and revision=? and kind='review' order by id desc""",
+        g["id"],
+        g["revision"],
+    )
+    row = c.execute("select state,requested,problem from enrollment where game=?", (g["id"],)).fetchone()
+    return {
+        "active": g["active"],
+        "revision": g["revision"],
+        "reviews": reviews,
+        "enrollment": dict(row) if row else None,
+    }
+
+
 def detail(c, g):
     ps = load(g.pop("plies"))
     g.pop("headers")
@@ -118,20 +134,38 @@ def annotated(c, g):
     if cfg and "engine" in cfg:
         meta = cfg["engine"]
         pg.headers["Annotator"] = (
-            f"Plytrace {cfg['version']} / {meta['name']} / {cfg['nodes']} nodes / {meta['sha']}"
+            f"Plytrace {cfg['version']} / {cfg['settings']['preset']} {cfg.get('policy', {}).get('version', 'legacy')} / {meta['name']} / {cfg['nodes']} nodes / {meta['sha']}"
         )
     for i, node in enumerate(list(pg.mainline())):
         r = d["scores"].get(i)
         if not r:
             continue
         line = r["played"]
-        score = f"mate {line['mate']}" if line["mate"] is not None else f"{line['cp']} cp"
+        score = (
+            f"mate {line['mate']}"
+            if line["mate"] is not None
+            else f"{line['cp']} cp"
+            if line["cp"] is not None
+            else "unavailable"
+        )
         loss = "unavailable" if r["loss"] is None else f"{r['loss']:.4f}"
         if line["bound"]:
             score = "bound " + score
         node.comments.append(
             f"Plytrace v{r['classifier']} {r['label']}. Mover {score}. Loss {loss}. Best {r['best']['san'][0]}. {' '.join(r['tags'])}"
         )
+        if r.get("work"):
+            tb = r.get("tablebase", {})
+            node.comments.append(
+                f"{r['confidence']} · {r['work']['nodes']} searched · {tb.get('hits', 0)} table hits"
+            )
+            if tb.get("manifest"):
+                node.comments.append("Syzygy " + tb["manifest"]["sha"])
+            if tb.get("root"):
+                node.comments.append(
+                    f"Root WDL {tb['root']['wdl']} DTZ {tb['root']['dtz']} · "
+                    + ", ".join(f"{u} mover WDL {v['moverWdl']}" for u, v in tb["successors"].items())
+                )
         if r["best"]["pv"][0] != node.move.uci():
             node.parent.add_line([chess.Move.from_uci(m) for m in r["best"]["pv"]])
     return str(pg) + "\n"
@@ -170,7 +204,9 @@ def analytics(c, f):
         mates = 0
         if g["config"] and load(g["config"])["version"] == VERSION:
             cfg = load(g["config"])
-            profiles[f"{cfg['sha'][:8]} · {cfg['nodes']:,} nodes"] += 1
+            profiles[
+                f"{cfg['settings']['preset']} {cfg.get('policy', {}).get('version', 'legacy')} · {cfg['sha'][:8]} · {cfg['nodes']:,} nodes"
+            ] += 1
             for i, r in interpreted(c, g, ps, cfg).items():
                 p = ps[i]
                 if p["side"] != g["side"]:

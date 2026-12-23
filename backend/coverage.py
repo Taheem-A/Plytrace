@@ -2,7 +2,7 @@
 
 from collections import Counter
 
-from . import jobs
+from . import jobs, resources
 from .db import Settings, db, load, now, rows, settings
 from .engine import verify
 
@@ -58,16 +58,16 @@ def reconcile(batches=1):
             )
         if not batch:
             return
-        prepared = {}
+        prepared: dict = {}
         for g in batch:
             key = g["frozen"]
             if key in prepared:
                 continue
             frozen = Settings.model_validate_json(key) if key else s
             try:
-                prepared[key] = (frozen, verify(frozen.engine), None)
+                prepared[key] = (frozen, verify(frozen.engine), None, resources.pin(frozen))
             except (ValueError, OSError) as err:
-                prepared[key] = (frozen, None, str(err)[:200])
+                prepared[key] = (frozen, None, str(err)[:200], None)
         with db(True) as c:
             current = settings(c)
             if current.owner != s.owner:
@@ -82,14 +82,14 @@ def reconcile(batches=1):
                     or (not current.auto and row["state"] != "authorized")
                 ):
                     continue
-                frozen, sha, error = prepared[g["frozen"]]
+                frozen, sha, error, table = prepared[g["frozen"]]
                 if error:
                     c.execute(
                         "update enrollment set problem=?,changed=?,frozen=?,state=case when state='waiting' then 'pending' else state end where game=?",
                         (error, now(), frozen.model_dump_json(), g["id"]),
                     )
                     continue
-                jobs.enqueue(c, g, frozen, 2 if g["state"] == "authorized" else 5, sha=sha)
+                jobs.enqueue(c, g, frozen, 2 if g["state"] == "authorized" else 5, sha=sha, table=table)
         if len(batch) < 128 or all(v[2] for v in prepared.values()):
             return
 

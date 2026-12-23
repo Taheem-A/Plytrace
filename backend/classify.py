@@ -18,7 +18,7 @@ for sequence, title in sorted(
     moves = sequence.split()
     for length in range(1, len(moves) + 1):
         BOOK.setdefault(" ".join(moves[:length]), title)
-BANDS = (0.02, 0.05, 0.10, 0.20)
+from .policy import BANDS
 
 
 def base(loss, preferred=False):

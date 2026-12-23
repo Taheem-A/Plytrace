@@ -13,8 +13,8 @@ from filelock import FileLock
 from pydantic import Field
 from starlette.background import BackgroundTask
 
+from . import coverage, ingest, jobs, lc0, policy, reports, resources, study, sync, training
 from . import db as store
-from . import ingest, jobs, reports, study, sync, training
 from .classify import classify
 from .db import CPU, MEM, ROOT, Model, Settings, db, dump, game, load, now, one, rows, settings
 from .engine import verify
@@ -87,13 +87,14 @@ def unavailable(request, exc):
 
 
 @app.get("/api/status")
-def status():
+def status(page: int = 0):
     with db() as c:
         s = settings(c)
         q = rows(
             c,
-            """select j.id,j.kind,j.game,j.status,j.done,j.total,j.elapsed,j.error,j.priority,g.opponent,json_extract(j.config,'$.nodes') nodes from jobs j join games g on j.game=g.id where g.owner=? and j.kind not in ('verify','branch') order by case j.status when 'running' then 0 when 'queued' then 1 when 'paused' then 2 when 'partial' then 3 when 'failed' then 4 else 5 end,j.priority desc,j.id desc limit 200""",
+            """select j.id,j.kind,j.game,j.status,j.done,j.total,j.elapsed,j.error,j.priority,j.delivered,j.stop_reason,json_extract(j.config,'$.settings.preset') preset,json_extract(j.config,'$.policy.version') policy,g.opponent,json_extract(j.config,'$.nodes') nodes from jobs j join games g on j.game=g.id where g.owner=? and (j.kind='review' or j.status!='completed') order by case j.status when 'running' then 0 when 'queued' then 1 when 'paused' then 2 when 'partial' then 3 when 'failed' then 4 else 5 end,j.priority desc,j.id desc limit 200 offset ?""",
             s.owner,
+            max(0, min(page, 100000)) * 200,
         )
         items = training.due(c)
         state = sync.status(c, s)
@@ -102,6 +103,17 @@ def status():
             "settings": s,
             "engine": worker.health,
             "queue": q,
+            "counts": dict(
+                c.execute(
+                    "select j.status,count(*) from jobs j join games g on g.id=j.game where g.owner=? group by j.status",
+                    (s.owner,),
+                )
+            ),
+            "coverage": coverage.overview(c, s),
+            "live": worker.live if worker.live.get("owner") == s.owner else None,
+            "tables": worker.tables,
+            "neural": worker.neural,
+            "catchup": c.execute("select count(*) from catchup where owner=?", (s.owner,)).fetchone()[0],
             "sync": state,
             "storage": str(store.HOME),
             "cpu": CPU,
@@ -113,21 +125,23 @@ def status():
 
 @app.post("/api/settings")
 def save(s: Settings):
+    with db() as c:
+        old = settings(c)
+    if old.engine != s.engine:
+        verify(s.engine)
     with db(True) as c:
         old = settings(c)
-        if old.engine != s.engine:
-            verify(s.engine)
         c.execute("update settings set value=?", (s.model_dump_json(),))
         if old.owner != s.owner:
             c.execute(
-                "update jobs set status='paused' where status in ('queued','running') and game in (select id from games where owner=?)",
+                "update jobs set status='paused',stop_reason='profile change',generation=generation+1 where status in ('queued','running','blocked') and game in (select id from games where owner=?)",
                 (old.owner,),
             )
             scheduler.error = None
     if s.sync and (not old.sync or old.owner != s.owner):
         scheduler.trigger.set()
-    if (s.engine, s.threads, s.hash) != (old.engine, old.threads, old.hash):
-        worker.probe(s)
+    worker.default = None
+    worker.refresh.set()
     return s
 
 
@@ -222,6 +236,80 @@ def pgn(gid: int, annotated: bool = False):
         )
 
 
+@app.post("/api/neural/probe")
+def inspect_neural():
+    worker.inspect.set()
+    worker.refresh.set()
+    return True
+
+
+@app.get("/api/games/{gid}/progress")
+def progress(gid: int):
+    with db() as c:
+        g = one(c, "select id,active,revision from games where id=? and owner=?", gid, settings(c).owner)
+        return reports.progress(c, g)
+
+
+@app.post("/api/games/{gid}/activate/{jid}")
+def activate(gid: int, jid: int):
+    with db(True) as c:
+        jobs.activate(c, game(c, gid), jid)
+    return True
+
+
+@app.post("/api/games/{gid}/exclude")
+def exclude(gid: int):
+    with db(True) as c:
+        jobs.exclude(c, game(c, gid))
+    return True
+
+
+class Neural(Model):
+    primary: int
+    anchor: int = Field(ge=0, le=1000)
+    moves: list[str] = Field(default_factory=list, max_length=64)
+
+
+@app.post("/api/games/{gid}/neural")
+def neural(gid: int, data: Neural):
+    with db() as c:
+        s = settings(c)
+    config = lc0.config(s, data.primary, data.moves)
+    with db(True) as c:
+        g = game(c, gid)
+        j = one(
+            c,
+            "select j.config,j.kind,r.history,r.data from jobs j join results r on r.job=j.id where j.id=? and j.game=? and j.revision=? and j.kind in ('focus','review','branch') and r.ply=?",
+            data.primary,
+            gid,
+            g["revision"],
+            data.anchor,
+        )
+        if load(j["config"]).get("branch", []) != data.moves:
+            raise ValueError("Select the matching decision")
+        if data.moves:
+            _, ps = study.replay(g, data.anchor, data.moves)
+            p = ps[-1]
+        else:
+            study.anchor(g, data.anchor)
+            p = load(g["plies"])[data.anchor]
+        if j["history"] != p["history"] or load(j["data"])["played"]["pv"][0] != p["uci"]:
+            raise ValueError("Primary decision mismatch")
+        return jobs.enqueue(c, g, s, 45, data.anchor, branch=data.moves, secondary=config)
+
+
+@app.get("/api/neural/{jid}")
+def verification(jid: int):
+    with db() as c:
+        j = one(
+            c,
+            "select j.status,j.error,j.config,r.data from jobs j join games g on j.game=g.id left join results r on r.job=j.id where j.id=? and g.owner=? and g.revision=j.revision and j.kind='lc0'",
+            jid,
+            settings(c).owner,
+        )
+        return {**j, "data": load(j["data"]) if j["data"] else None, "config": load(j["config"])}
+
+
 class Variation(Model):
     ply: int = Field(ge=0, le=1000)
     prefix: list[str] = Field(default_factory=list, max_length=64)
@@ -240,16 +328,19 @@ class Explore(Model):
     anchor: int = Field(ge=0, le=1000)
     moves: list[str] = Field(min_length=1, max_length=64)
     deep: bool = False
+    preset: Literal["Preview", "Standard", "Deep", "Quality", "Exhaustive"] | None = None
 
 
 @app.post("/api/games/{gid}/explore")
 def explore(gid: int, data: Explore):
+    with db() as c:
+        s = settings(c)
+    table, sha = resources.pin(s), verify(s.engine)
     with db(True) as c:
         g = game(c, gid)
         study.replay(g, data.anchor, data.moves)
-        s = settings(c)
-        s.preset = "Deep" if data.deep else "Preview"
-        jid = jobs.enqueue(c, g, s, 70, data.anchor, branch=data.moves)
+        s.preset = data.preset or ("Deep" if data.deep else s.interactive)
+        jid = jobs.enqueue(c, g, s, 70, data.anchor, branch=data.moves, table=table, sha=sha)
         j = one(c, "select status from jobs where id=?", jid)
         return {"id": jid, "cached": j["status"] == "completed"}
 
@@ -257,36 +348,39 @@ def explore(gid: int, data: Explore):
 class Queue(Model):
     ids: list[int] = Field(default_factory=list, max_length=500)
     backlog: bool = False
-    preset: Literal["Standard", "Preview", "Deep", "Custom"] | None = None
+    preset: store.Preset | None = None
     ply: int | None = None
 
 
 @app.post("/api/queue")
 def queue(data: Queue):
-    with db(True) as c:
+    with db() as c:
         s = settings(c)
-        if data.preset:
-            s.preset = data.preset
-        ids = data.ids
-        if data.backlog:
-            ids = [
-                r[0]
-                for r in c.execute(
-                    "select id from games where owner=? and active is null and side is not null order by date desc,ended desc",
-                    (s.owner,),
-                )
-            ]
-        if data.ply is not None and len(ids) != 1:
-            raise ValueError("Choose one decision")
-        sha = verify(s.engine)
+    if data.preset:
+        s.preset = data.preset
+    if data.backlog:
+        if data.ply is not None or data.ids:
+            raise ValueError("Choose backlog or individual games")
+        with db(True) as c:
+            if s.owner != settings(c).owner:
+                raise ValueError("Profile changed")
+            ids = coverage.authorize(c, s)
+        worker.refresh.set()
+        return ids
+    ids = data.ids
+    if data.ply is not None and len(ids) != 1:
+        raise ValueError("Choose one decision")
+    table, sha = resources.pin(s), verify(s.engine)
+    with db(True) as c:
         return [
             jobs.enqueue(
                 c,
                 game(c, i),
                 s,
-                40 if data.ply is not None else 2 if data.backlog else 10,
+                65 if data.ply is not None else 10,
                 data.ply,
                 sha=sha,
+                table=table,
             )
             for i in ids
         ]
@@ -328,7 +422,7 @@ def focus(jid: int):
                 where j.game=? and j.revision=? and r.history=? and j.kind in ('branch','focus','review')
                 and json_extract(r.data,'$.played.pv[0]')=?
                 and json_extract(j.config,'$.sha')=? and json_extract(j.config,'$.nodes')=?
-                and json_extract(j.config,'$.settings.threads')=? and json_extract(j.config,'$.settings.hash')=?
+                and json_extract(j.config,'$.settings.threads')=? and json_extract(j.config,'$.settings.hash')=? and json_extract(j.config,'$.policy') is ? and json_extract(j.config,'$.tables') is ?
                 order by j.id desc limit 1""",
                     (
                         g["id"],
@@ -339,6 +433,8 @@ def focus(jid: int):
                         cfg["nodes"],
                         cfg["settings"]["threads"],
                         cfg["settings"]["hash"],
+                        dump(cfg["policy"]) if cfg.get("policy") else None,
+                        dump(cfg["tables"]) if cfg.get("tables") else None,
                     ),
                 ).fetchone()
                 if prev:
@@ -401,7 +497,7 @@ def attempt(pid: int, a: Attempt):
                 and j.status='completed' and j.target=? and j.answer=? and r.history=?
                 and json_extract(j.config,'$.sha')=? and json_extract(j.config,'$.nodes')=?
                 and json_extract(j.config,'$.version')=? and json_extract(j.config,'$.settings.threads')=?
-                and json_extract(j.config,'$.settings.hash')=? limit 1""",
+                and json_extract(j.config,'$.settings.hash')=? and json_extract(j.config,'$.policy') is ? and json_extract(j.config,'$.tables') is ? limit 1""",
                 (
                     d["game"],
                     d["ply"],
@@ -412,15 +508,23 @@ def attempt(pid: int, a: Attempt):
                     cfg["version"],
                     cfg["settings"]["threads"],
                     cfg["settings"]["hash"],
+                    dump(cfg["policy"]) if cfg.get("policy") else None,
+                    dump(cfg["tables"]) if cfg.get("tables") else None,
                 ),
             ).fetchone()
             if cached:
                 return training.record(c, d, a.move, False, load(cached[0]))
             s = Settings(**cfg["settings"])
             try:
-                if verify(s.engine) != cfg["sha"]:
+                if (
+                    verify(s.engine) != cfg["sha"]
+                    or (cfg.get("policy") and cfg["policy"] != policy.policy(s))
+                    or cfg["version"] != store.VERSION
+                ):
                     raise ValueError("Different engine")
-                jid = jobs.enqueue(c, game(c, d["game"]), s, 60, d["ply"], a.move)
+                jid = jobs.enqueue(
+                    c, game(c, d["game"]), s, 60, d["ply"], a.move, table=cfg.get("tables"), original=cfg
+                )
             except (ValueError, OSError):
                 return {"unavailable": "The original engine is unavailable. Your answer is ungraded."}
             j = one(c, "select status from jobs where id=?", jid)
@@ -461,6 +565,14 @@ def export(kind: Literal["backup", "personal"]):
                     for r in c.execute("select * from games where owner=?", (owner,)):
                         z.writestr(f"{r['id']}.pgn", r["raw"])
                         z.writestr(f"{r['id']}.json", dump(reports.detail(c, dict(r))))
+                    for row in c.execute(
+                        "select j.id,j.config,r.data from jobs j join games g on g.id=j.game join results r on r.job=j.id where j.kind='lc0' and g.owner=?",
+                        (owner,),
+                    ):
+                        z.writestr(
+                            f"verification/{row[0]}.json",
+                            dump({"config": load(row[1]), "result": load(row[2])}),
+                        )
                     z.writestr(
                         "attempts.json",
                         dump(

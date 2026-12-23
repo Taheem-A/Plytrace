@@ -2,14 +2,25 @@
 
 import hashlib
 import os
-import threading
-import time
+from functools import lru_cache
 from pathlib import Path
 
 import chess
 import chess.engine
 
+from . import policy, uci
 from .db import SHA, VERSION, Settings, load
+
+
+@lru_cache(maxsize=16)
+def file_hash(path, stat):
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def fingerprint(path):
+    stat = path.stat()
+    return file_hash(path, (stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino))
 
 
 def verify(path: str):
@@ -24,8 +35,7 @@ def verify(path: str):
         raise ValueError("Choose an absolute local Stockfish executable")
     if not p.is_file():
         raise ValueError("Stockfish missing. Run setup or select a verified engine in Settings.")
-    with p.open("rb") as f:
-        sha = hashlib.file_digest(f, "sha256").hexdigest()
+    sha = fingerprint(p)
     if sha not in (SHA, os.getenv("PLYTRACE_TRUST_SHA256", "").lower()):
         raise ValueError("Engine hash not trusted. See README before selecting another build.")
     return sha
@@ -148,6 +158,10 @@ def line(b, info, limit):
         ),
         "limit": limit,
         "depth": info.get("depth"),
+        "seldepth": info.get("seldepth"),
+        "tbhits": info.get("tbhits", 0),
+        "boundType": "lower" if info.get("lowerbound") else "upper" if info.get("upperbound") else None,
+        "terminal": outcome.termination.name if outcome else None,
         "nodes": info.get("nodes"),
         "seconds": info.get("time"),
         "nps": info.get("nps"),
@@ -158,7 +172,7 @@ def line(b, info, limit):
 
 
 class Engine:
-    def __init__(self, s: Settings):
+    def __init__(self, s: Settings, tables=None):
         sha = verify(s.engine)
         self.proc = chess.engine.SimpleEngine.popen_uci([s.engine], timeout=30)
         try:
@@ -168,13 +182,31 @@ class Engine:
                 k in opts for k in ("Threads", "Hash", "MultiPV", "EvalFile", "UCI_ShowWDL")
             ):
                 raise ValueError("Stockfish with native WDL and NNUE required")
-            options = {"Threads": s.threads, "Hash": s.hash, "UCI_ShowWDL": True}
+            options: dict = {"Threads": s.threads, "Hash": s.hash, "UCI_ShowWDL": True}
+            self.interrupt = self.progress = None
+            self.seconds = 0
+            supported = all(k in opts for k in ("SyzygyPath", "Syzygy50MoveRule", "SyzygyProbeLimit"))
+            if tables and supported:
+                options.update(
+                    SyzygyPath=s.syzygy,
+                    Syzygy50MoveRule=True,
+                    SyzygyProbeLimit=min(tables["pieces"], opts["SyzygyProbeLimit"].max or 7),
+                )
+            for key in ("Threads", "Hash"):
+                opts[key].parse(options[key])
             self.proc.configure(options)
             sample = self.search(chess.Board(), 10000)[0]
             if not sample["wdl"]:
                 raise ValueError("No native WDL from engine")
             self.meta = {
                 "name": name,
+                "syzygySupported": supported,
+                "tablebase": tables,
+                "bounds": {
+                    k: [opts[k].min, opts[k].max]
+                    for k in ("Hash", "Threads", "MultiPV", "SyzygyProbeLimit")
+                    if k in opts
+                },
                 "path": s.engine,
                 "sha": sha,
                 "options": options,
@@ -185,6 +217,7 @@ class Engine:
                 + ("tree/sf_19" if sha == SHA else "releases"),
                 "library": chess.__version__,
             }
+            self.seconds = s.timeCap
         except BaseException:
             self.close()
             raise
@@ -198,45 +231,31 @@ class Engine:
             self.proc.close()
 
     def search(self, b, nodes, move=None, count=1):
-        # Read discrete info reports. Aggregated dicts can retain an old bound flag.
-        timer = threading.Timer(60, self.proc.close)
-        timer.daemon = True
-        timer.start()
-        try:
-            return self._search(b, nodes, move, count)
-        finally:
-            timer.cancel()
-
-    def _search(self, b, nodes, move, count):
-        latest = {}
-        exact = {}
-        deadline = time.monotonic() + 60
-        with self.proc.analysis(
-            b,
-            chess.engine.Limit(nodes=nodes, time=45),
-            game=object(),
-            root_moves=[move] if move else None,
-            multipv=count,
-        ) as stream:
-            for info in stream:
-                if time.monotonic() > deadline:
-                    raise TimeoutError("Engine exceeded deadline")
-                if info.get("pv") and "score" in info:
-                    k = info.get("multipv", 1)
-                    latest[k] = info
-                    if not (info.get("lowerbound") or info.get("upperbound")):
-                        exact[k] = info
-            final = stream.wait()
-        lines = [line(b, latest[k], nodes) for k in sorted(latest)]
-        if not lines or 1 not in latest or (move and lines[0]["pv"][0] != move.uci()):
-            raise ValueError("No valid root line")
-        if (
-            count == 1
-            and lines[0]["bound"]
-            and 1 in exact
-            and exact[1]["pv"][0] == latest[1]["pv"][0] == final.move
-        ):
-            lines[0]["completedIteration"] = line(b, exact[1], nodes)
+        current, exact, best, effort = uci.search(
+            self.proc, b, nodes, move, count, self.seconds, self.interrupt, self.progress
+        )
+        lines = []
+        for k, info in sorted(current.items()):
+            result = {**line(b, info, nodes), **effort, "requestedPV": count}
+            if k == 1 and info["pv"][0] != best:
+                result["bestMismatch"] = True
+            recent = exact.get(k, [])
+            if (
+                result["bound"]
+                and recent
+                and recent[-1]["pv"][0] == info["pv"][0]
+                and (k != 1 or best == info["pv"][0])
+            ):
+                result["completedIteration"] = line(b, recent[-1], nodes)
+            if len(recent) > 1:
+                prior = line(b, recent[-2], nodes)
+                result["previous"] = {
+                    "move": prior["pv"][0],
+                    **{key: prior[key] for key in ("e", "mate", "depth", "nodes", "cp")},
+                }
+            if result["stop"] == "early" and result["mate"] is not None:
+                result["stop"] = "engine mate"
+            lines.append(result)
         return lines
 
 
@@ -248,6 +267,7 @@ def completed(report, minimum):
     if previous["e"] is None or report["e"] is None or abs(previous["e"] - report["e"]) > 0.03:
         return report
     return {
+        **{k: v for k, v in report.items() if k != "completedIteration"},
         **previous,
         "interruptedBound": {k: v for k, v in report.items() if k != "completedIteration"},
     }
@@ -263,14 +283,27 @@ def label(loss):
     return "Critical"
 
 
-def compare(engine, b, uci, nodes):
+def compare(engine, b, uci, nodes, plan=None, focused=False):
     move = b.parse_uci(uci)
     legal = b.legal_moves.count()
-    searches = []
+    searches: list[dict] = []
+    alts: list[dict]
+    adaptive = bool(plan and plan["adaptive"])
+    panels = []
+    total = 0
+    duration = 0.0
+
+    def run(board, limit, m=None, count=1):
+        nonlocal total, duration
+        lines = engine.search(board, limit, m, count)
+        first = lines[0]
+        total += first.get("actualNodes", first.get("nodes", 0)) or 0
+        duration += first.get("elapsed", first.get("seconds", 0)) or 0
+        return lines
 
     def pair(limit):
-        best = engine.search(b, limit)[0]
-        played = best if best["pv"][0] == uci else engine.search(b, limit, move)[0]
+        best = run(b, limit)[0]
+        played = best if best["pv"][0] == uci else run(b, limit, move)[0]
         if limit > nodes:
             played = completed(played, nodes)
             best = played if best["pv"][0] == uci else completed(best, nodes)
@@ -288,25 +321,108 @@ def compare(engine, b, uci, nodes):
             events.append("Lost forced mate")
         if (best["mate"] or 0) >= 0 and (played["mate"] or 0) < 0:
             events.append("Allowed forced mate")
-        searches.append({"best": best, "played": played, "delta": diff, "invalid": bad})
+        record = {
+            "best": best,
+            "played": played,
+            "delta": diff,
+            "invalid": bad,
+            "events": events,
+            "limit": limit,
+            "reused": best is played,
+        }
+        record["reasons"] = policy.triggers(record, searches[-1] if searches else None)
+        searches.append(record)
         return best, played, diff, bad, events
 
-    best, played, diff, bad, events = pair(nodes)
-    limit = min(5000000, round(nodes * 10 / 3))
-    if bad or events or diff >= 0.20 or any(abs(diff - t) <= 0.003 for t in (*THRESHOLDS, 0.10, 0.20)):
-        old = diff
-        was_bad = bad
+    limits = [nodes]
+    if adaptive:
+        limits += [plan["follow"], plan["cap"]]
+    else:
+        limits.append(min(5000000, round(nodes * 10 / 3)))
+    limits = list(dict.fromkeys(limits))
+    defenses = []
+    unresolved = []
+    for stage, limit in enumerate(limits):
         best, played, diff, bad, events = pair(limit)
-        if (
-            not was_bad
-            and not bad
-            and abs(old - diff) > 0.08
-            and (
-                label(old) != label(diff)
-                or any(min(old, diff) <= t < max(old, diff) for t in (0.10, 0.20))
+        reasons = searches[-1]["reasons"]
+        if focused and stage == 0 and adaptive:
+            reasons.append("focused recheck")
+        if not adaptive and diff is not None and any(abs(diff - t) <= 0.003 for t in THRESHOLDS):
+            reasons.append("legacy boundary")
+        if not adaptive and "iteration changed" in reasons:
+            reasons.remove("iteration changed")
+        if not adaptive and "sign change" in reasons:
+            reasons.remove("sign change")
+        last = stage == len(limits) - 1
+        unresolved = [
+            x
+            for x in reasons
+            if x
+            in (
+                "bound or missing WDL",
+                "time cap",
+                "under target",
+                "bestmove disagrees with PV",
+                "inconsistent comparison",
+                "unequal effective work",
             )
+        ]
+        if adaptive:
+            if stage and "pair changed" in reasons:
+                unresolved.append("pair changed")
+            if "iteration changed" in reasons:
+                unresolved.append("iteration changed")
+        elif stage and not bad and not searches[0]["invalid"]:
+            old = searches[0]["delta"]
+            if abs(old - diff) > 0.08 and (
+                label(old) != label(diff) or policy.band(old) != policy.band(diff)
+            ):
+                unresolved.append("pair changed")
+        if "time cap" in reasons:
+            alts = []
+            break
+        if not last and (
+            stage == 0 and reasons or unresolved or (stage and (events or (diff or 0) >= 0.2))
         ):
-            bad = True
+            continue
+        alts = []
+        fork = not bad and checking_fork(b, best["pv"])
+        if legal > 1 and (events or fork or (diff or 0) > 0.05 or nodes >= 1000000):
+            budget = plan["panel"] if plan else min(limits[-1], 1000000)
+            if adaptive and stage:
+                budget = min(limit, budget * 2)
+            alts = run(b, budget, count=min(legal, 3))
+            panels.append({"target": budget, "lines": alts})
+            if adaptive and len(alts) >= 2:
+                viable = [a for a in alts if not policy.unreliable(a)]
+                if len(viable) == len(alts):
+                    if (
+                        alts[0]["pv"][0] != best["pv"][0]
+                        and best["e"] is not None
+                        and abs(alts[0]["e"] - best["e"]) > 0.08
+                    ):
+                        reasons.append("candidate contradiction")
+                        unresolved.append("candidate contradiction")
+                    if abs(alts[0]["e"] - alts[1]["e"] - 0.18) <= 0.03:
+                        reasons.append("candidate gap")
+                if not last and (unresolved or stage == 0 and "candidate gap" in reasons):
+                    continue
+        if (
+            not bad
+            and nodes >= 1000000
+            and legal >= 3
+            and best is played
+            and not b.is_capture(move)
+            and b.piece_type_at(move.from_square) in (2, 3, 4, 5)
+            and len(played["pv"]) >= 4
+        ):
+            after = b.copy()
+            after.push(move)
+            count = after.legal_moves.count()
+            if 2 <= count <= 3 and after.parse_uci(played["pv"][1]).to_square == move.to_square:
+                defenses = run(after, budget, count=count)
+        break
+    bad = bad or bool(unresolved)
     loss = None if bad else max(0, diff)
     name = (
         "Unclassified"
@@ -317,45 +433,19 @@ def compare(engine, b, uci, nodes):
         if best is played
         else label(loss)
     )
-    if bad:
-        events = []
+    events = [] if bad else list(events)
     if not bad and checking_fork(b, best["pv"]):
         events.append("Checking knight fork in preferred line")
-    alts = []
-    if legal > 1 and (events or (loss or 0) > 0.05 or nodes >= 1000000):
-        alts = engine.search(b, min(limit, 1000000), count=min(legal, 3))
-        if (
-            not bad
-            and loss is not None
-            and loss <= 0.02
-            and len(alts) == min(3, legal)
-            and alts[0]["pv"][0] == uci
-            and all(
-                not a["bound"] and a["e"] is not None and a["depth"] >= 16 and a["limit"] >= 900000
-                for a in alts
-            )
-            and alts[0]["e"] - max(a["e"] for a in alts[1:]) > 0.15
-        ):
-            events.append("Only strong move")
-    defenses = []
-    if (
-        not bad
-        and nodes >= 1000000
-        and legal >= 3
-        and best is played
-        and not b.is_capture(move)
-        and b.piece_type_at(move.from_square) in (2, 3, 4, 5)
-        and len(played["pv"]) >= 4
-    ):
-        after = b.copy()
-        after.push(move)
-        count = after.legal_moves.count()
-        if 2 <= count <= 3 and after.parse_uci(played["pv"][1]).to_square == move.to_square:
-            defenses = engine.search(after, 1000000, count=count)
     cp = None if bad or None in (best["cp"], played["cp"]) else max(0, best["cp"] - played["cp"])
     return {
         "best": best,
         "played": played,
+        "schema": policy.SCHEMA,
+        "policy": plan,
+        "panels": panels,
+        "work": {"nodes": total, "seconds": round(duration, 4)},
+        "confidence": "unresolved" if bad else "rechecked" if len(searches) > 1 else "single pass",
+        "unresolved": unresolved,
         "loss": loss,
         "cpLoss": cp,
         "label": name,
