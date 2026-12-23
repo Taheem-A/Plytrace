@@ -349,7 +349,10 @@ def ingest(c, owner, raw, study=False, archive=None):
             for k in ("raw", "rated", "ended", "wr", "br", "pool", "control", "reason", "source")
         ):
             if existing["revision"] != rev:
-                c.execute("update jobs set status='stale' where game=?", (gid,))
+                c.execute(
+                    "update jobs set stop_reason=status,status='stale',generation=generation+1 where game=?",
+                    (gid,),
+                )
                 values.update(active=None, reviewed=0)
             c.execute(
                 "update games set " + ",".join(k + "=?" for k in values) + " where id=?",
@@ -368,4 +371,8 @@ def ingest(c, owner, raw, study=False, archive=None):
             raw=raw,
             metadata=dump({k: v for k, v in a.items() if k != "pgn"}),
         )
+    if side:
+        from .coverage import register
+
+        register(c, gid, rev, owner, bool(a), bool(existing and existing["revision"] != rev))
     return {"id": gid, "status": status, "players": f"{w} – {b}"}

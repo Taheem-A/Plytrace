@@ -9,10 +9,9 @@ import time
 
 import httpx
 
+from .coverage import reconcile
 from .db import db, digest, dump, insert, load, now, rows, settings
-from .engine import verify
 from .ingest import ingest
-from .jobs import enqueue
 
 
 def base(owner):
@@ -174,28 +173,46 @@ def sync(s, client, history=False, stop=None):
                     )
         return len(entries)
 
-    for i, url in enumerate(urls):
-        if not history and i > 0:
-            with db() as c:
-                seen = c.execute("select checked from cache where url=?", (url,)).fetchone()
-            if i >= 2 or not seen:
-                break
+    with db(True) as c:
+        mark = c.execute("select latest from frontier where owner=?", (owner,)).fetchone()
+        latest = (
+            mark[0]
+            if mark
+            else c.execute(
+                "select max(url) from cache where checked is not null and url glob ?",
+                (prefix + "/games/20??/??",),
+            ).fetchone()[0]
+        )
+        if history:
+            wanted = urls
+        elif latest:
+            wanted = [u for u in urls if u >= latest]
+        else:
+            wanted = urls[:1]
+        if (
+            len(urls) > 1
+            and c.execute(
+                "select 1 from cache where url=? and checked is not null", (urls[1],)
+            ).fetchone()
+        ):
+            wanted.append(urls[1])
+        c.executemany("insert or ignore into catchup values(?,?)", [(owner, u) for u in wanted])
+        if urls:
+            c.execute("insert or replace into frontier values(?,?)", (owner, max(latest or "", urls[0])))
+        pending = [
+            r[0] for r in c.execute("select url from catchup where owner=? order by url desc", (owner,))
+        ]
+    for url in months(owner, {"archives": pending}):
+        if stop and stop.is_set():
+            raise InterruptedError()
+        with db() as c:
+            if settings(c).owner != owner:
+                return len(imported)
         fetch(client, url, month)
-        if i == 0 and s.auto:
-            try:
-                with db(True) as c:
-                    if settings(c).owner != owner:
-                        return len(imported)
-                    sha = verify(s.engine)
-                    for g in rows(
-                        c,
-                        "select * from games where owner=? and side is not null and rated is not null order by ended desc limit 10",
-                        owner,
-                    ):
-                        if not g["active"]:
-                            enqueue(c, g, s, 1, sha=sha)
-            except (ValueError, OSError):
-                pass
+        with db(True) as c:
+            c.execute("delete from catchup where owner=? and url=?", (owner, url))
+    if s.auto:
+        reconcile(4)
     return len(imported)
 
 
@@ -255,6 +272,7 @@ def status(c, s):
     )
     return {
         "months": len(urls),
+        "outstanding": c.execute("select count(*) from catchup where owner=?", (s.owner,)).fetchone()[0],
         "last": last,
         "next": min((r["next"] for r in relevant), default=None),
         "error": next((r["error"] for r in relevant if r["error"]), None),

@@ -66,6 +66,10 @@ def enqueue(c, g, s, priority=10, target=None, answer=None, sha=None, branch=Non
         if previous and g["active"] != jid:
             for i, data in c.execute("select ply,data from results where job=?", (jid,)):
                 training.create(c, g, jid, i, load(data))
+        c.execute(
+            "update enrollment set state='scheduled',requested=?,problem=null,frozen=null,changed=? where game=?",
+            (jid, now(), g["id"]),
+        )
     return jid
 
 

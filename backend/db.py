@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Literal
 
 import psutil
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 ROOT = Path(__file__).resolve().parents[1]
 HOME = Path(
@@ -19,9 +19,15 @@ HOME = Path(
 ).resolve()
 ENGINE = ROOT / ".tools/sf/stockfish/stockfish-windows-x86-64-universal.exe"
 SHA = "45bc8e4969147db9c2eb533810637994619bff0eacc81ccfd9854394901bcbd0"
-CPU = max(1, min(os.cpu_count() or 1, 16))
-MEM = max(32, min(2048, psutil.virtual_memory().total // (8 * 1024**2)))
-PRESETS = {"Preview": 100000, "Standard": 300000, "Deep": 1500000}
+CPU = max(1, min((os.cpu_count() or 2) - 1, 16))
+MEM = max(32, min(4096, psutil.virtual_memory().total // (8 * 1024**2)))
+PRESETS = {
+    "Preview": 100000,
+    "Standard": 300000,
+    "Deep": 1500000,
+    "Quality": 10000000,
+    "Exhaustive": 30000000,
+}
 VERSION = "1.0"
 now = time.time
 
@@ -41,12 +47,31 @@ class Model(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=False, allow_inf_nan=False)
 
 
+Preset = Literal["Standard", "Preview", "Deep", "Quality", "Exhaustive", "Custom"]
+
+
 class Settings(Model):
     username: str = Field(default="LeShuriken1", pattern=r"^[a-zA-Z0-9_-]{2,50}$")
     threads: int = Field(default=min(CPU, 4), ge=1, le=CPU)
     hash: int = Field(default=min(MEM, 256), ge=32, le=MEM)
-    preset: Literal["Standard", "Preview", "Deep", "Custom"] = "Standard"
-    custom: int = Field(default=150000, ge=10000, le=3000000)
+    preset: Preset = "Standard"
+    custom: int = Field(default=150000, ge=10000, le=100000000)
+    customCap: int = Field(default=5000000, ge=10000, le=100000000)
+    timeCap: int = Field(default=0, ge=0, le=7200)
+    interactive: Literal["Preview", "Standard", "Deep"] = "Preview"
+    syzygy: str = Field(default="", max_length=500)
+    lc0: str = Field(default="", max_length=500)
+    weights: str = Field(default="", max_length=500)
+    backend: str = Field(default="", pattern=r"^[a-zA-Z0-9_.-]{0,64}$")
+    visits: int = Field(default=5000, ge=100, le=200000)
+    lcSeconds: int = Field(default=30, ge=1, le=300)
+
+    @model_validator(mode="after")
+    def limits(self):
+        if self.customCap < self.custom:
+            raise ValueError("Custom cap must reach the initial target")
+        return self
+
     sync: bool = True
     auto: bool = True
     agent: str = Field(default="Plytrace/1.0", pattern=r"^[ -~]{3,120}$")
