@@ -8,7 +8,7 @@ def geometry(page, btn):
     expect(page.locator(".match")).to_contain_text("1000")
     expect(page.locator(".players")).to_contain_text("Insufficient evidence")
     expect(btn("black Blunder 1")).to_be_enabled()
-    for width, height in [(1920, 1080), (1366, 768), (1440, 900)]:
+    for width, height in [(1920, 1080), (1280, 720), (1366, 768), (1440, 900)]:
         page.set_viewport_size({"width": width, "height": height})
         assert page.evaluate("""()=>{
         const [board,record,readout,graph]=['.board','.record','.readout','.signal svg'].map(s=>document.querySelector(s).getBoundingClientRect())
@@ -175,3 +175,66 @@ def special(page, btn, url):
         btn("Previous").click()
     expect(page.locator(".board .piece")).to_have_count(3)
     expect(page.locator("[data-square=a7] .piece")).to_have_count(1)
+
+
+def optional_ui(page, btn, url, shot):
+    """Browser fixtures only. No network, table, or GPU claim."""
+
+    def ready(route):
+        status = route.fetch().json()
+        status["settings"].update(lc0="fixture", weights="fixture")
+        status["neural"] = {"state": "CPU fallback", "name": "Protocol fixture"}
+        status["tables"] = {"state": "untrusted", "wdl": 1, "dtz": 0, "pieces": 3, "sha": "fixture"}
+        route.fulfill(json=status)
+
+    def result(route):
+        route.fulfill(
+            json={
+                "status": "completed",
+                "config": {
+                    "nodes": 5000,
+                    "pin": {"network": "fixture", "backend": "blas"},
+                    "engine": {"name": "Protocol fixture", "state": "CPU fallback"},
+                },
+                "data": {
+                    "preferred": {
+                        "san": ["d4"],
+                        "visits": 5000,
+                        "elapsed": 0.1,
+                        "stop": "target",
+                        "wdl": [500, 300, 200],
+                    },
+                    "notes": ["Different preferred moves"],
+                    "limitation": "Restricted root unavailable",
+                },
+            }
+        )
+
+    page.route("**/api/status", ready)
+    page.route("**/api/games/1/neural", lambda route: route.fulfill(json=123456))
+    page.route("**/api/neural/123456", result)
+    page.goto(url + "#settings")
+    page.reload()
+    page.get_by_text("Optional local engines", exact=False).click()
+    expect(page.locator("main")).to_contain_text("untrusted")
+    expect(page.locator("main")).to_contain_text("CPU fallback")
+    page.goto(url + "#review/1")
+    btn("Ply 1").click()
+    btn("Verify with Lc0").click()
+    expect(page.locator(".neural")).to_contain_text("Restricted root unavailable")
+    page.locator(".neural").scroll_into_view_if_needed()
+    shot("mock-verification")
+    btn("Ply 2").click()
+    expect(page.locator(".neural")).not_to_contain_text("Restricted root unavailable")
+    page.unroute("**/api/neural/123456")
+    page.route(
+        "**/api/neural/123456",
+        lambda route: route.fulfill(
+            json={"status": "failed", "error": "Fixture backend failed", "config": {}}
+        ),
+    )
+    btn("Verify with Lc0").click()
+    expect(page.locator(".neural")).to_contain_text("Fixture backend failed")
+    page.unroute("**/api/neural/123456")
+    page.unroute("**/api/games/1/neural")
+    page.unroute("**/api/status")

@@ -8,6 +8,7 @@ import chess
 from .db import VERSION
 from .engine import checking_fork, material
 from .motifs import positional, relation
+from .policy import BANDS, unreliable
 
 CLASSIFIER = "2.0"
 BOOK: dict[str, str] = {}
@@ -18,7 +19,6 @@ for sequence, title in sorted(
     moves = sequence.split()
     for length in range(1, len(moves) + 1):
         BOOK.setdefault(" ".join(moves[:length]), title)
-from .policy import BANDS
 
 
 def base(loss, preferred=False):
@@ -55,9 +55,7 @@ def verified_gap(r):
         return False
     if len({l["limit"] for l in a}) != 1 or len({l["pv"][0] for l in a}) != len(a):
         return False
-    if not all(
-        not l["bound"] and l["e"] is not None and l["depth"] >= 16 and l["limit"] >= 900000 for l in a
-    ):
+    if not all(not unreliable(l) and (l["depth"] or 0) >= 16 and l["limit"] >= 900000 for l in a):
         return False
     return (
         a[0]["pv"][0] == r["played"]["pv"][0] == r["best"]["pv"][0]
@@ -87,7 +85,7 @@ def sacrifice(board, r):
     if {m.uci() for m in b.legal_moves} != {d["pv"][0] for d in defenses}:
         return False
     if any(
-        d["bound"] or d["depth"] < 14 or d["limit"] < 900000 or d["e"] is None or d["e"] > 0.45
+        unreliable(d) or (d["depth"] or 0) < 14 or d["limit"] < 900000 or d["e"] is None or d["e"] > 0.45
         for d in defenses
     ):
         return False

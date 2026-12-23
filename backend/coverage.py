@@ -2,7 +2,7 @@
 
 from collections import Counter
 
-from . import jobs, resources
+from . import jobs, policy, resources
 from .db import Settings, db, load, now, rows, settings
 from .engine import verify
 
@@ -94,9 +94,14 @@ def reconcile(batches=1):
             return
 
 
-def overview(c, s):
+def overview(c, s, table=None):
     counts: Counter[str] = Counter()
     pending = 0
+    try:
+        sha = verify(s.engine)
+    except (ValueError, OSError):
+        sha = None
+    active_policy = policy.policy(s)
     for row in c.execute(
         """select e.state,e.problem,j.status,g.total,g.rated,a.status active_status,j.config
       from games g join enrollment e on e.game=g.id left join jobs j on j.id=e.requested
@@ -121,5 +126,12 @@ def overview(c, s):
             counts["profile:" + cfg["settings"]["preset"]] += 1
             if cfg["settings"]["preset"] == s.preset and cfg["nodes"] == s.nodes:
                 counts["samePreset"] += 1
+                if (
+                    cfg.get("policy") == active_policy
+                    and cfg["sha"] == sha
+                    and all(cfg["settings"].get(k) == getattr(s, k) for k in ("threads", "hash"))
+                    and cfg.get("tables") == table
+                ):
+                    counts["compatible"] += 1
         counts[state] += 1
     return {**counts, "backlogPlies": pending}

@@ -7,6 +7,15 @@ export interface Settings {
   threads: number;
   hash: number;
   custom: number;
+  customCap: number;
+  timeCap: number;
+  interactive: string;
+  syzygy: string;
+  lc0: string;
+  weights: string;
+  backend: string;
+  visits: number;
+  lcSeconds: number;
   preset: string;
   auto: boolean;
   sync: boolean;
@@ -16,10 +25,24 @@ export interface Engine {
   name: string;
   sha: string;
   networks: string[];
+  busy?: boolean;
+  syzygySupported?: boolean;
+  options?: { Threads: number; Hash: number; SyzygyProbeLimit?: number };
   source: string;
   error?: string;
 }
+export interface Progress {
+  active: number;
+  revision: string;
+  reviews: Job[];
+  verifications: { source: number; target: number; id: number }[];
+  enrollment?: { state: string; requested: number; problem: string };
+}
 export interface Job {
+  preset: string;
+  policy?: string;
+  delivered: number;
+  stop_reason?: string;
   id: number;
   game: number;
   status: string;
@@ -35,6 +58,30 @@ export interface Status {
   settings: Settings;
   engine: Engine;
   queue: Job[];
+  counts: Dict;
+  coverage: Dict;
+  catchup: number;
+  tables: {
+    state: string;
+    sha?: string;
+    pieces: number;
+    wdl: number;
+    dtz: number;
+    error?: string;
+  };
+  neural: { state: string; name?: string; choices?: string[]; error?: string };
+  live?: {
+    id: number;
+    game: number;
+    ply: number;
+    phase: string;
+    pass: number;
+    target: number;
+    nodes?: number;
+    depth?: number;
+    time?: number;
+    kind: string;
+  };
   sync: {
     last: number;
     next: number;
@@ -50,6 +97,9 @@ export interface Status {
   exercises: number;
 }
 export interface Game {
+  preset?: string;
+  upgrade?: string;
+  enrollment?: string;
   id: number;
   white: string;
   black: string;
@@ -87,6 +137,10 @@ export interface Ply {
   terminal: string;
 }
 export interface Line {
+  actualNodes?: number;
+  elapsed?: number;
+  stop?: string;
+  seldepth?: number;
   cp: number | null;
   mate: number | null;
   whiteCP: number | null;
@@ -105,6 +159,18 @@ export interface Line {
   wdl: number[];
 }
 export interface Score {
+  work?: { nodes: number; seconds: number };
+  confidence?: string;
+  unresolved?: string[];
+  searches?: { limit: number; reasons: string[]; reused: boolean }[];
+  tablebase?: {
+    state: string;
+    hits: number;
+    manifest?: { sha: string };
+    limit?: string;
+    root?: { wdl: number; dtz: number; rule: string };
+    successors?: Dict<{ moverWdl: number; rule?: string }>;
+  };
   best: Line;
   played: Line;
   label: string;
@@ -141,7 +207,13 @@ export interface Detail extends Game {
   raw: string;
   start: string;
   stats: Record<Side, Stats>;
-  config: { engine?: Engine; nodes: number; version: string };
+  config: {
+    settings?: { preset: string };
+    policy?: { version: string };
+    engine?: Engine;
+    nodes: number;
+    version: string;
+  };
   error: string;
 }
 export interface Example {
@@ -207,7 +279,7 @@ export async function api<T>(path: string, body?: unknown): Promise<T> {
   }
   return res.json();
 }
-export function useData<T>(path: string, tick = 0) {
+export function useData<T>(path: string, tick: number | string = 0) {
   const [value, set] = useState<{ path: string; data: T }>();
   useEffect(() => {
     let current = true;
@@ -253,7 +325,14 @@ export function go(path: string) {
 }
 export const openGame = (id: number, i?: number) =>
   go("review/" + id + (i == null ? "" : "/" + i));
-export const presets = ["Preview", "Standard", "Deep", "Custom"];
+export const presets = [
+  "Preview",
+  "Standard",
+  "Deep",
+  "Quality",
+  "Exhaustive",
+  "Custom",
+];
 export const pools = ["rapid", "blitz", "bullet", "daily", "unknown"];
 export const opposite = (s: Side): Side => (s === "white" ? "black" : "white");
 export const clock = (n: number | null) =>

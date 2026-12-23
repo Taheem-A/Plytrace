@@ -1,3 +1,4 @@
+import { Evidence } from "./EnginePanel";
 import { useState } from "react";
 import {
   BookOpen,
@@ -363,7 +364,8 @@ export function Decision({
             {guess && <button onClick={guess}>Guess move</button>}
           </div>
           <details>
-            <summary>Search evidence</summary>
+            <summary>Search evidence · {s.confidence || "legacy"}</summary>
+            <Evidence s={s} />
             <p>
               {engine?.name} · {engine?.sha?.slice(0, 12)} ·{" "}
               {s.refined ? "refined" : "initial"} · {s.legal} legal moves
@@ -380,8 +382,9 @@ export function Decision({
                         : "Played"}{" "}
                   · {l.san.slice(0, 6).join(" ")} · {value(l)?.text || "bound"}{" "}
                   · mover W/D/L {l.wdl?.join("/") || "—"} · depth {l.depth} ·{" "}
-                  {l.nodes?.toLocaleString()} / {l.limit.toLocaleString()} nodes
-                  · {l.seconds}s · {l.nps?.toLocaleString()} nodes/s{" "}
+                  {(l.actualNodes ?? l.nodes)?.toLocaleString()} /{" "}
+                  {l.limit.toLocaleString()} nodes · {l.stop} ·{" "}
+                  {l.elapsed ?? l.seconds}s · {l.nps?.toLocaleString()} nodes/s{" "}
                   {l.interruptedBound && "· completed iteration"}
                 </p>
               ),

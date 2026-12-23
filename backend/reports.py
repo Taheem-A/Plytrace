@@ -11,6 +11,7 @@ from .db import VERSION, Model, load, rows, settings
 
 class Filters(Model):
     recent: bool = False
+    profile: str = ""
     q: str = Field(default="", max_length=150)
     pool: str = ""
     side: str = ""
@@ -34,6 +35,13 @@ def selection(owner, f, personal=False):
         if v:
             where.append(f"g.{k}=?")
             args.append(v)
+    if f.profile == "Legacy":
+        where.append("j.id is not null and json_extract(j.config,'$.policy') is null")
+    elif f.profile:
+        where.append(
+            "json_extract(j.config,'$.policy') is not null and json_extract(j.config,'$.settings.preset')=?"
+        )
+        args.append(f.profile)
     if f.since:
         where.append("date>=?")
         args.append(f.since)
@@ -104,6 +112,12 @@ def progress(c, g):
         "active": g["active"],
         "revision": g["revision"],
         "reviews": reviews,
+        "verifications": rows(
+            c,
+            """select id,target,json_extract(config,'$.primary') source from jobs where game=? and revision=? and kind='lc0' and status='completed' order by id desc""",
+            g["id"],
+            g["revision"],
+        ),
         "enrollment": dict(row) if row else None,
     }
 

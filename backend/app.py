@@ -92,7 +92,7 @@ def status(page: int = 0):
         s = settings(c)
         q = rows(
             c,
-            """select j.id,j.kind,j.game,j.status,j.done,j.total,j.elapsed,j.error,j.priority,j.delivered,j.stop_reason,json_extract(j.config,'$.settings.preset') preset,json_extract(j.config,'$.policy.version') policy,g.opponent,json_extract(j.config,'$.nodes') nodes from jobs j join games g on j.game=g.id where g.owner=? and (j.kind='review' or j.status!='completed') order by case j.status when 'running' then 0 when 'queued' then 1 when 'paused' then 2 when 'partial' then 3 when 'failed' then 4 else 5 end,j.priority desc,j.id desc limit 200 offset ?""",
+            """select j.id,j.kind,j.game,j.status,j.done,j.total,j.elapsed,j.error,j.priority,j.delivered,j.stop_reason,json_extract(j.config,'$.settings.preset') preset,json_extract(j.config,'$.policy.version') policy,g.opponent,json_extract(j.config,'$.nodes') nodes from jobs j join games g on j.game=g.id where g.owner=? and (j.kind='review' or j.status!='completed') order by case j.status when 'running' then 0 when 'failed' then 1 when 'partial' then 1 when 'blocked' then 1 when 'incompatible' then 1 when 'paused' then 2 when 'queued' then 3 else 5 end,j.priority desc,j.id desc limit 200 offset ?""",
             s.owner,
             max(0, min(page, 100000)) * 200,
         )
@@ -109,8 +109,10 @@ def status(page: int = 0):
                     (s.owner,),
                 )
             ),
-            "coverage": coverage.overview(c, s),
-            "live": worker.live if worker.live.get("owner") == s.owner else None,
+            "coverage": coverage.overview(
+                c, s, worker.tables if worker.tables.get("state") == "available" else None
+            ),
+            "live": worker.live.copy() if worker.live.get("owner") == s.owner else None,
             "tables": worker.tables,
             "neural": worker.neural,
             "catchup": c.execute("select count(*) from catchup where owner=?", (s.owner,)).fetchone()[0],
@@ -132,6 +134,11 @@ def save(s: Settings):
     with db(True) as c:
         old = settings(c)
         c.execute("update settings set value=?", (s.model_dump_json(),))
+        if old.engine != s.engine:
+            c.execute(
+                """update enrollment set frozen=json_set(frozen,'$.engine',?),problem=null where state in ('pending','authorized') and json_extract(frozen,'$.engine')=? and game in (select id from games where owner=?)""",
+                (s.engine, old.engine, s.owner),
+            )
         if old.owner != s.owner:
             c.execute(
                 "update jobs set status='paused',stop_reason='profile change',generation=generation+1 where status in ('queued','running','blocked') and game in (select id from games where owner=?)",
@@ -324,7 +331,19 @@ def branch(gid: int, data: Variation):
     return {"frames": frames, "fens": [p["post"] for p in frames], "san": [p["san"] for p in frames]}
 
 
+class Lease(Model):
+    token: str = Field(pattern=r"^[a-f0-9-]{36}$")
+
+
+@app.post("/api/focus/{jid}/release")
+def release(jid: int, data: Lease):
+    with db(True) as c:
+        jobs.release(c, jid, data.token)
+    return True
+
+
 class Explore(Model):
+    token: str | None = Field(default=None, pattern=r"^[a-f0-9-]{36}$")
     anchor: int = Field(ge=0, le=1000)
     moves: list[str] = Field(min_length=1, max_length=64)
     deep: bool = False
@@ -340,12 +359,15 @@ def explore(gid: int, data: Explore):
         g = game(c, gid)
         study.replay(g, data.anchor, data.moves)
         s.preset = data.preset or ("Deep" if data.deep else s.interactive)
-        jid = jobs.enqueue(c, g, s, 70, data.anchor, branch=data.moves, table=table, sha=sha)
+        jid = jobs.enqueue(
+            c, g, s, 70, data.anchor, branch=data.moves, table=table, sha=sha, token=data.token
+        )
         j = one(c, "select status from jobs where id=?", jid)
         return {"id": jid, "cached": j["status"] == "completed"}
 
 
 class Queue(Model):
+    token: str | None = Field(default=None, pattern=r"^[a-f0-9-]{36}$")
     ids: list[int] = Field(default_factory=list, max_length=500)
     backlog: bool = False
     preset: store.Preset | None = None
@@ -381,6 +403,7 @@ def queue(data: Queue):
                 data.ply,
                 sha=sha,
                 table=table,
+                token=data.token,
             )
             for i in ids
         ]

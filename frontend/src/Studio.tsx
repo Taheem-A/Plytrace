@@ -1,3 +1,6 @@
+import { Live, ReviewVersions, Neural, targets } from "./EnginePanel";
+import type { Progress } from "./data";
+import type { Check } from "./useSearch";
 import { useState, useEffect, useRef, useLayoutEffect } from "react";
 import {
   ChevronLeft,
@@ -30,25 +33,23 @@ export { impact };
 export function Studio(ctx: Context & { id: number; start?: number }) {
   const list = useData<Library>(ctx.id ? "" : "games", ctx.id ? 0 : ctx.tick);
   const id = ctx.id || list?.games[0]?.id;
-  const job = ctx.status.queue.find(
-    (j) => j.game === id && j.kind === "review",
+  const info = useData<Progress>(
+    id ? "games/" + id + "/progress" : "",
+    ctx.tick,
   );
+  const job = info?.reviews.find((j) => j.id === info.active);
   const g = useData<Detail>(
-    id ? "games/" + id : "",
-    (job?.id || 0) * 20000 +
-      (job?.done || 0) * 10 +
-      [
-        "queued",
-        "running",
-        "completed",
-        "failed",
-        "paused",
-        "canceled",
-        "partial",
-      ].indexOf(job?.status || ""),
+    id && info ? "games/" + id : "",
+    [
+      info?.revision,
+      job?.id,
+      job?.done,
+      job?.status === "completed",
+      job?.error,
+    ].join("/"),
   );
-  return g ? (
-    <Review key={g.id} {...ctx} g={g} />
+  return g && info ? (
+    <Review info={info} key={g.id + info.revision} {...ctx} g={g} />
   ) : list && !list.total ? (
     <Empty />
   ) : (
@@ -66,11 +67,13 @@ type Tutorial = {
   cursor: number;
 };
 function Review({
+  info,
+  tick,
   g,
   start,
   status,
   refresh,
-}: Context & { g: Detail; start?: number }) {
+}: Context & { info: Progress; g: Detail; start?: number }) {
   const ps = g.plies,
     total = ps.length;
   const [n, index] = useState(
@@ -91,7 +94,7 @@ function Review({
   const [pen, annotate] = useState(false),
     [clear, erase] = useState(0),
     [overlay, draw] = useState(true),
-    [deep, check] = useState(false),
+    [deep, check] = useState<Check>(false),
     [attempt, retry] = useState(0);
   const request = useRef(0),
     active = useRef<HTMLButtonElement>(null),
@@ -108,6 +111,15 @@ function Review({
     played.map((f) => f.uci),
     deep,
     attempt,
+    JSON.stringify([
+      info.revision,
+      status.settings.interactive,
+      status.settings.engine,
+      status.settings.threads,
+      status.settings.hash,
+      status.settings.timeCap,
+      status.tables.sha,
+    ]),
   );
   const separate = !!trail || deep,
     s = separate ? work?.score : g.scores[i];
@@ -414,8 +426,21 @@ function Review({
           title={g.error || status.engine.error || g.status}
         >
           {g.reviewed ? "Reviewed · " : ""}
-          {g.status || "Not analyzed"}{" "}
+          {g.config?.settings?.preset}{" "}
+          {info.reviews.find((r) => r.id === g.active)?.status ||
+            g.status ||
+            "Not analyzed"}{" "}
           {g.active && String(g.done) + "/" + total}
+          {info.reviews
+            .filter(
+              (j) => j.id === info.enrollment?.requested && j.id !== g.active,
+            )
+            .map((j) => (
+              <span key={j.id}>
+                <br />
+                {j.preset} · {j.status} {j.done}/{j.total}
+              </span>
+            ))}
         </small>
         <Picker
           label="Analysis profile"
@@ -639,7 +664,17 @@ function Review({
                 <div hidden={tab !== "Notes"}>
                   <Notes g={g} refresh={refresh} />
                 </div>
-                {tab === "Overview" && <Overview g={g} select={select} />}
+                {tab === "Overview" && (
+                  <>
+                    <Overview g={g} select={select} />
+                    <ReviewVersions
+                      gid={g.id}
+                      info={info}
+                      status={status}
+                      refresh={refresh}
+                    />
+                  </>
+                )}
                 {tab === "Decision" && (
                   <>
                     {line && (
@@ -750,13 +785,18 @@ function Review({
                         {separate && (
                           <div className="between">
                             <small className="searchState">
-                              {deep ? "Deep check" : "Preview"} ·{" "}
+                              {deep
+                                ? deep + " check"
+                                : status.settings.interactive}{" "}
+                              ·{" "}
                               {work?.cached
                                 ? "cached"
                                 : work?.status || "pending"}{" "}
                               ·{" "}
                               {work?.nodes?.toLocaleString() ||
-                                (deep ? "1,500,000" : "100,000")}{" "}
+                                targets[
+                                  deep || status.settings.interactive
+                                ]?.toLocaleString()}{" "}
                               nodes · separate
                             </small>
                             {deep && (
@@ -766,11 +806,14 @@ function Review({
                                   explain(undefined);
                                 }}
                               >
-                                {trail ? "Preview" : "Use game result"}
+                                {trail
+                                  ? status.settings.interactive
+                                  : "Use game result"}
                               </button>
                             )}
                           </div>
                         )}
+                        {work?.jid && <Live status={status} id={work.jid} />}
                         {work?.error && (
                           <p>
                             {work.error}{" "}
@@ -823,14 +866,48 @@ function Review({
                             <button
                               disabled={!!status.engine.error}
                               onClick={() => {
-                                check(true);
+                                check("Deep");
                                 retry(attempt + 1);
                               }}
                             >
                               Deep check
                             </button>
                           )}
+                          {!lesson &&
+                            (["Quality", "Exhaustive"] as const).map((name) => (
+                              <button
+                                key={name}
+                                disabled={
+                                  !!status.engine.error || deep === name
+                                }
+                                onClick={() => {
+                                  check(name);
+                                  retry(attempt + 1);
+                                }}
+                              >
+                                {name} check
+                              </button>
+                            ))}
                         </div>
+                        {s && !lesson && (
+                          <Neural
+                            key={scoreKey + "-" + work?.jid}
+                            gid={g.id}
+                            anchor={anchor}
+                            moves={played.map((f) => f.uci)}
+                            saved={
+                              info.verifications?.find(
+                                (r) =>
+                                  r.source ===
+                                    (separate ? work?.jid : g.active) &&
+                                  r.target === anchor,
+                              )?.id
+                            }
+                            primary={separate ? work!.jid! : g.active}
+                            status={status}
+                            tick={tick}
+                          />
+                        )}
                         {!trail && n === total && (
                           <p>
                             {[g.reason, g.result].filter(Boolean).join(" · ")}

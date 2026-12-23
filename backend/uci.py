@@ -2,6 +2,7 @@
 
 import threading
 import time
+from contextlib import contextmanager, suppress
 
 import chess.engine
 
@@ -20,6 +21,17 @@ def reason(seconds, age, idle, signal):
     return None
 
 
+@contextmanager
+def managed_stream(proc, *args, **kwargs):
+    stream = proc.analysis(*args, **kwargs)
+    try:
+        yield stream
+    finally:
+        # SimpleAnalysisResult.__exit__ can mask the monitor's reason after forced shutdown.
+        with suppress(chess.engine.EngineTerminatedError, RuntimeError):
+            stream.stop()
+
+
 def search(proc, b, nodes, move=None, count=1, seconds=0, interrupt=None, progress=None):
     start = last = time.monotonic()
     stopped = threading.Event()
@@ -28,7 +40,8 @@ def search(proc, b, nodes, move=None, count=1, seconds=0, interrupt=None, progre
     current = {}
     completed: dict[int, list] = {}
     # Use raw info events: aggregated dictionaries can retain old bound flags.
-    with proc.analysis(
+    with managed_stream(
+        proc,
         b,
         chess.engine.Limit(nodes=nodes),
         game=object(),
@@ -40,10 +53,15 @@ def search(proc, b, nodes, move=None, count=1, seconds=0, interrupt=None, progre
             nonlocal cause
             while not stopped.wait(0.2):
                 now = time.monotonic()
-                cause = reason(seconds, now - start, now - last, interrupt() if interrupt else None)
+                try:
+                    signal = interrupt() if interrupt else None
+                except Exception:  # noqa: BLE001 - control unavailable, stop safely
+                    signal = "control unavailable"
+                cause = reason(seconds, now - start, now - last, signal)
                 if cause:
                     try:
-                        stream.stop()
+                        with suppress(chess.engine.EngineTerminatedError, RuntimeError):
+                            stream.stop()
                     finally:
                         if not stopped.wait(4):
                             proc.close()

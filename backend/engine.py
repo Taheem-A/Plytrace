@@ -29,7 +29,9 @@ def verify(path: str):
         not p.is_absolute()
         or str(p).startswith(("\\\\", "//"))
         or ".." in p.parts
-        or p.is_symlink()
+        or any(ord(ch) < 32 for ch in path)
+        or ":" in path[len(p.drive) :]
+        or any(part.is_symlink() or part.is_junction() for part in [p, *p.parents])
         or (os.name == "nt" and p.suffix.lower() != ".exe")
     ):
         raise ValueError("Choose an absolute local Stockfish executable")
@@ -121,6 +123,8 @@ def evidence(board, moves):
 
 def expectation(wdl):
     w, d, l = wdl
+    if min(w, d, l) < 0:
+        return None
     return (w + d / 2) / (w + d + l) if w + d + l else None
 
 
@@ -224,6 +228,7 @@ class Engine:
 
     def close(self):
         try:
+            self.proc.timeout = 2
             self.proc.quit()
         except (chess.engine.EngineError, TimeoutError, OSError, RuntimeError):
             return
@@ -262,7 +267,7 @@ class Engine:
 def completed(report, minimum):
     """Only consider a completed iteration from the refined, same-root search."""
     previous = report.get("completedIteration")
-    if not previous or previous["nodes"] < minimum or previous["mate"] != report["mate"]:
+    if not previous or (previous["nodes"] or 0) < minimum or previous["mate"] != report["mate"]:
         return report
     if previous["e"] is None or report["e"] is None or abs(previous["e"] - report["e"]) > 0.03:
         return report

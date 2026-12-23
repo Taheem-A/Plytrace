@@ -2,7 +2,7 @@
 
 import chess.engine
 
-from . import resources, uci
+from . import gpu, resources, uci
 from .engine import evidence, expectation
 
 VERSION = "lc0-1"
@@ -29,6 +29,7 @@ class Adapter:
         if resources.neural(s) != pin or pin["state"] not in ("configured", "select backend"):
             raise ValueError("Lc0 resources changed or untrusted")
         self.proc = chess.engine.SimpleEngine.popen_uci([s.lc0], timeout=30)
+        self.monitor = gpu.Monitor(self.proc.transport.get_pid())
         self.s = s
         self.progress = self.interrupt = None
         try:
@@ -68,6 +69,7 @@ class Adapter:
             raise
 
     def close(self):
+        self.monitor.close()
         self.proc.close()
 
     def search(self, b, nodes, move=None, count=1):
@@ -79,10 +81,13 @@ class Adapter:
             if move and "Restricted root" in str(exc):
                 return [{"unsupported": True}]
             raise
+        activity = self.monitor.sample()
+        if activity and self.meta["state"] != "CPU fallback":
+            self.meta.update(state="GPU compute observed", gpuVerified=True, device=activity)
         info = current[1]
         san, _ = evidence(b, info["pv"])
         native = info["wdl"].pov(b.turn) if info.get("wdl") else None
-        wdl = list(native) if native else None
+        wdl = [native.wins, native.draws, native.losses] if native else None
         return [
             {
                 **effort,

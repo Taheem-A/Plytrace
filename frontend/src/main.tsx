@@ -81,9 +81,7 @@ function App() {
   if (!status) return <main>{msg || "Opening your study…"}</main>;
   const [page, id, ply] = path.split("?")[0].split("/");
   const ctx = { status, refresh, tick };
-  const running = status.queue.filter((j) =>
-    ["running", "queued"].includes(j.status),
-  ).length;
+  const running = (status.counts.queued || 0) + (status.counts.running || 0);
   const label = nav.find((n) => n[0] === page)?.[1] || "Import PGN";
   return (
     <>

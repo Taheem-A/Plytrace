@@ -52,6 +52,7 @@ def enqueue(
     table=None,
     secondary=None,
     original=None,
+    token=None,
 ):
     if target is not None and not 0 <= target < g["total"] + int(bool(branch)):
         raise ValueError("Decision outside game")
@@ -80,7 +81,7 @@ def enqueue(
         jid = previous["id"]
         if priority >= 10:
             c.execute(
-                "update jobs set priority=?, status=case when status in ('failed','partial','canceled','paused','stale') then 'queued' else status end,error=null,failures=0 where id=?",
+                "update jobs set priority=?, status=case when status in ('failed','partial','canceled','paused','stale','incompatible','blocked') then 'queued' else status end,error=null,failures=0 where id=?",
                 (priority, jid),
             )
     else:
@@ -99,6 +100,8 @@ def enqueue(
             total=1 if target is not None else g["total"],
             created=now(),
         )
+    if kind in ("branch", "focus") and (not previous or previous["status"] != "completed"):
+        c.execute("insert or ignore into subscribers values(?,?)", (jid, token or "durable"))
     if kind == "review" and (not g["active"] or priority >= 10):
         c.execute(
             "update jobs set status='paused',generation=generation+1,stop_reason='superseded' where game=? and kind='review' and id!=? and status in ('queued','running','blocked')",
@@ -116,6 +119,18 @@ def enqueue(
             (jid, now(), g["id"]),
         )
     return jid
+
+
+def release(c, jid, token):
+    removed = c.execute(
+        "delete from subscribers where job=? and token=? and job in (select j.id from jobs j join games g on g.id=j.game where g.owner=? and j.id=?)",
+        (jid, token, settings(c).owner, jid),
+    ).rowcount
+    if removed and not c.execute("select 1 from subscribers where job=?", (jid,)).fetchone():
+        c.execute(
+            "update jobs set status='canceled',generation=generation+1,stop_reason='left preview' where id=? and kind in ('branch','focus') and status in ('queued','running')",
+            (jid,),
+        )
 
 
 def exclude(c, g):
@@ -152,6 +167,10 @@ def control(c, jid, action):
 
 
 def recover(c):
+    c.execute(
+        "update jobs set status='canceled',stop_reason='left preview' where status in ('queued','running') and id in (select job from subscribers group by job having max(token='durable')=0)"
+    )
+    c.execute("delete from subscribers where token!='durable'")
     c.execute("update jobs set status='queued' where status='running'")
     c.execute("update jobs set status='stale' where json_extract(config,'$.version')!=?", (VERSION,))
 
@@ -235,6 +254,10 @@ class Phases:
         }
         self.engine.interrupt = self.interrupt
         self.engine.progress = lambda info: w.live.update(info)
+        if j["kind"] != "lc0":
+            cfg = load(j["config"])
+            if cfg.get("tables") and resources.pin(Settings(**cfg["settings"])) != cfg["tables"]:
+                raise Incompatible("Table manifest changed during analysis")
         data = self.engine.search(b, nodes, move, count)
         self.protected = False
         with db(True) as c:
@@ -381,6 +404,7 @@ class Worker:
                 return
             insert(c, "results", job=j["id"], ply=i, history=p["history"], data=dump(result))
             c.execute("delete from phases where job=? and ply=?", (j["id"], i))
+            c.execute("delete from subscribers where job=?", (j["id"],))
             done = j["done"] + 1
             state = "completed" if done == j["total"] else "queued"
             c.execute(
@@ -439,7 +463,8 @@ class Worker:
             logging.getLogger(__name__).warning("Analysis job %s: %s", j["id"], error)
             if j["kind"] != "lc0":
                 self.close()
-                self.health = {"error": error}
+                if not isinstance(exc, Incompatible):
+                    self.health = {"error": error}
             else:
                 self.neural = {"state": "failed", "pin": load(j["config"])["pin"], "error": error}
             if isinstance(exc, Blocked):

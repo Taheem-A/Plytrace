@@ -13,7 +13,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from backend import db
 from backend.app import app
-from tests.e2e.studio import geometry, gestures, special, variation
+from tests.e2e.studio import geometry, gestures, optional_ui, special, variation
 from tests.fixtures import FOOL, OTHERS, TACTIC
 
 os.environ["PLYTRACE_OFFLINE"] = "1"
@@ -61,7 +61,11 @@ def walkthrough():
                         page.evaluate("window.scrollTo(0,0)")
                         page.mouse.move(0, 0)
                         page.wait_for_timeout(200)
-                        page.screenshot(path="docs/screenshots/fixture-" + name + ".png", full_page=True)
+                        page.screenshot(
+                            path="docs/screenshots/fixture-" + name + ".png",
+                            full_page=True,
+                            mask=[page.locator("main code")] if name == "engine-settings" else [],
+                        )
                         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), name
 
                     def btn(name):
@@ -190,6 +194,56 @@ def walkthrough():
                         visit("inbox")
                         expect(page.locator(".latest")).to_be_visible()
                         shot("inbox")
+
+                        visit("settings")
+                        page.get_by_label("Default analysis", exact=True).select_option("Quality")
+                        page.get_by_label("Interactive variations", exact=True).select_option("Preview")
+                        page.get_by_label("Custom nodes", exact=True).fill("10000000")
+                        assert not page.get_by_label("Custom refinement cap").evaluate(
+                            "e=>e.checkValidity()"
+                        )
+                        page.get_by_label("Custom refinement cap").fill("50000000")
+                        page.get_by_text("Optional local engines", exact=False).click()
+                        expect(page.locator("main")).to_contain_text("disabled")
+                        btn("Save settings").click()
+                        expect(page.get_by_role("alert")).to_contain_text("saved")
+                        shot("engine-settings")
+                        visit("review/1")
+                        expect(page.locator(".progressText")).to_contain_text("Standard completed")
+                        before = page.request.get(url + "api/games/1").json()
+                        page.get_by_label("Analysis profile").select_option("Quality")
+                        btn("Analyze again").click()
+                        expect(page.locator(".upgrade")).to_contain_text("running", timeout=16000)
+                        expect(page.locator(".overview")).to_contain_text("Turning point")
+                        shot("upgrade")
+                        btn("Ply 6").click()
+                        expect(btn("Quality check")).to_be_visible()
+                        expect(btn("Exhaustive check")).to_be_visible()
+                        btn("Show why").click()
+                        btn("Forward").click()
+                        page.locator("[data-square=e5]").click(button="right")
+                        btn("Clear annotations").click()
+                        btn("Mainline").click()
+                        visit("practice")
+                        expect(btn("Reveal solution")).to_be_visible()
+                        visit("queue")
+                        expect(page.locator(".live")).to_contain_text("nodes", timeout=15000)
+                        job = page.locator(".job").filter(has_text="Quality").first
+                        shot("engine-queue")
+                        job.get_by_role("button", name="pause").click()
+                        job.get_by_role("button", name="resume").click()
+                        job.get_by_role("button", name="cancel").click()
+                        expect(job).to_contain_text("canceled")
+                        visit("review/1")
+                        expect(page.locator(".upgrade")).to_contain_text("canceled")
+                        expect(page.locator(".progressText")).to_contain_text("Standard completed")
+                        after = page.request.get(url + "api/games/1").json()
+                        for key in ("active", "scores", "stats", "notes", "plies", "raw"):
+                            assert after[key] == before[key]
+                        visit("inbox")
+
+                        optional_ui(page, btn, url, shot)
+                        visit("inbox")
 
                         # UI failure states, with isolated provider and engine responses.
                         def offline(route):

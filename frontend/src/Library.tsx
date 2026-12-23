@@ -60,7 +60,9 @@ export function Home({ status, tick }: Context) {
   const list = useData<List>("games", tick);
   const g = useData<Detail>(
     list?.games[0] ? "games/" + list.games[0].id : "",
-    tick,
+    [list?.games[0]?.active, list?.games[0]?.done, list?.games[0]?.status].join(
+      "/",
+    ),
   );
   const report = useData<Report>("analytics?recent=true", Math.floor(tick / 5));
   const sync = status.sync;
@@ -219,6 +221,12 @@ export function Filters({
         change={(v) => update("pool", v)}
       />
       <Picker
+        label="All review profiles"
+        options={["", "Legacy", ...presets]}
+        value={filters.profile || ""}
+        change={(v) => update("profile", v)}
+      />
+      <Picker
         label="Both colors"
         options={["", "white", "black"]}
         value={filters.side || ""}
@@ -256,6 +264,8 @@ export function Filters({
               "partial",
               "canceled",
               "stale",
+              "blocked",
+              "incompatible",
             ]}
             value={filters.status || ""}
             change={(v) => update("status", v)}
@@ -337,7 +347,9 @@ function GameRows({
               </td>
               <td>{g.date || "—"}</td>
               <td>
-                {g.status}
+                {g.preset}{" "}
+                {g.status === "new" ? g.enrollment || g.status : g.status}{" "}
+                {g.upgrade && <small>Upgrade · {g.upgrade}</small>}
                 {g.status === "running" ? " " + g.done + "/" + g.total : ""}
               </td>
               <td>

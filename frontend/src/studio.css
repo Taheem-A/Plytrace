@@ -678,7 +678,14 @@ main:has(.workbench) {
     gap: 5px;
   }
   .gameHead .progressText {
-    max-width: 28%;
+    max-width: 100%;
+    white-space: normal;
+    flex: 1;
+    min-width: 90px;
+  }
+  .inspect:not(.quiz) {
+    height: auto;
+    min-height: 370px;
   }
   .identity {
     font-size: 12px;
@@ -758,4 +765,22 @@ main:has(.workbench) {
   .readout:has(.overview) {
     padding-block: 3px;
   }
+}
+
+.live,
+.upgrade,
+.neural {
+  display: block;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+  padding: 6px 0;
+}
+.upgrade,
+.neural {
+  border-block: 1px solid var(--line);
+  margin: 6px 0;
+}
+.upgrade button,
+.neural button {
+  margin: 4px;
 }
