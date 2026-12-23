@@ -1,0 +1,17 @@
+.venv/
+.tools/
+.local/
+node_modules/
+dist/
+*.sqlite*
+*.db*
+*.pgn
+*.exe
+*.zip
+.env
+__pycache__/
+.*_cache/
+*.tsbuildinfo
+*.log
+*.lock.tmp
+Plytrace-Master-Build-Prompt.md

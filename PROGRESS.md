@@ -1,0 +1,3 @@
+# Build log
+- 2026-12-22 (local) • Read the complete root brief, compared attachment, inspected empty workspace. Initialized local Git and Python environment. No pre-existing implementation or project instructions. Located Node 24 under nvm. Network dependency installation requires the sandbox network grant.
+- 23:22 • SQLite, strict PGN, archive client, API, durable jobs, matched root analysis, practice and reports implemented. Live 200 × 4, 40 games, 36 months. Verified Stockfish 19 SHA, NNUE and WDL. Standard benchmark 67/67 in 28.58 s with restart after 7 (10 bound results and 1 unstable excluded). Backend lint and type checks pass.
