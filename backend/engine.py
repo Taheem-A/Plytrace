@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import threading
 import time
 from pathlib import Path
 
@@ -42,12 +43,48 @@ def root(game, index):
     return b
 
 
+def material(b):
+    return sum(
+        (len(b.pieces(p, True)) - len(b.pieces(p, False))) * value
+        for p, value in enumerate([0, 1, 3, 3, 5, 9])
+        if p
+    )
+
+
+def checking_fork(board, pv):
+    """Narrow observed motif, never asserts the line is forced."""
+    if len(pv) < 3:
+        return False
+    b = board.copy()
+    a, b_reply, c = [chess.Move.from_uci(u) for u in pv[:3]]
+    if b.piece_type_at(a.from_square) != chess.KNIGHT or c.from_square != a.to_square:
+        return False
+    b.push(a)
+    if (
+        not b.is_check()
+        or c.to_square not in b.attacks(a.to_square)
+        or b.piece_type_at(c.to_square) not in (chess.QUEEN, chess.ROOK)
+        or b.color_at(c.to_square) != b.turn
+    ):
+        return False
+    if b_reply.from_square == c.to_square or b_reply.to_square == c.to_square:
+        return False
+    b.push(b_reply)
+    if not b.is_legal(c):
+        return False
+    b.push(c)
+    return not any(m.to_square == c.to_square for m in b.legal_moves)
+
+
 def evidence(board, moves):
     b = board.copy()
     facts = []
     san = []
+    baseline = material(b)
     for m in moves:
-        if m not in b.legal_moves or b.is_game_over():
+        if b.is_game_over():
+            break
+        if m not in b.legal_moves:
             raise ValueError("Engine line failed legal replay")
         name = b.san(m)
         san.append(name)
@@ -64,6 +101,11 @@ def evidence(board, moves):
             events.append("gives check")
         if events and len(san) <= 6:
             facts.append(name + " " + " and ".join(events))
+    if material(b) != baseline:
+        diff = material(b) - baseline
+        facts.append(
+            f"After {len(san)} {'half-move' if len(san) == 1 else 'half-moves'}, {'White' if diff > 0 else 'Black'} gains {abs(diff)} material {'point' if abs(diff) == 1 else 'points'}"
+        )
     return san, facts
 
 
@@ -78,6 +120,10 @@ def line(b, info, limit):
     if not moves or score is None:
         raise ValueError("No scored engine line")
     san, facts = evidence(b, moves)
+    if not san:
+        raise ValueError("Search root is terminal")
+    truncated = len(moves) - len(san)
+    moves = moves[: len(san)]
     pov = score.pov(b.turn)
     cp, mate = pov.score(), pov.mate()
     native = info["wdl"].pov(b.turn) if info.get("wdl") else None
@@ -96,7 +142,10 @@ def line(b, info, limit):
         "whiteMate": mate * sign if mate is not None else None,
         "wdl": wdl,
         "e": e,
-        "bound": bool(info.get("lowerbound") or info.get("upperbound")),
+        "trimmedAfterTerminal": truncated,
+        "bound": bool(
+            info.get("lowerbound") or info.get("upperbound") or (truncated and mate is not None)
+        ),
         "limit": limit,
         "depth": info.get("depth"),
         "nodes": info.get("nodes"),
@@ -150,7 +199,17 @@ class Engine:
 
     def search(self, b, nodes, move=None, count=1):
         # Read discrete info reports. Aggregated dicts can retain an old bound flag.
+        timer = threading.Timer(60, self.proc.close)
+        timer.daemon = True
+        timer.start()
+        try:
+            return self._search(b, nodes, move, count)
+        finally:
+            timer.cancel()
+
+    def _search(self, b, nodes, move, count):
         latest = {}
+        exact = {}
         deadline = time.monotonic() + 60
         with self.proc.analysis(
             b,
@@ -163,11 +222,35 @@ class Engine:
                 if time.monotonic() > deadline:
                     raise TimeoutError("Engine exceeded deadline")
                 if info.get("pv") and "score" in info:
-                    latest[info.get("multipv", 1)] = info
+                    k = info.get("multipv", 1)
+                    latest[k] = info
+                    if not (info.get("lowerbound") or info.get("upperbound")):
+                        exact[k] = info
+            final = stream.wait()
         lines = [line(b, latest[k], nodes) for k in sorted(latest)]
         if not lines or 1 not in latest or (move and lines[0]["pv"][0] != move.uci()):
             raise ValueError("No valid root line")
+        if (
+            count == 1
+            and lines[0]["bound"]
+            and 1 in exact
+            and exact[1]["pv"][0] == latest[1]["pv"][0] == final.move
+        ):
+            lines[0]["completedIteration"] = line(b, exact[1], nodes)
         return lines
+
+
+def completed(report, minimum):
+    """Only consider a completed iteration from the refined, same-root search."""
+    previous = report.get("completedIteration")
+    if not previous or previous["nodes"] < minimum or previous["mate"] != report["mate"]:
+        return report
+    if previous["e"] is None or report["e"] is None or abs(previous["e"] - report["e"]) > 0.03:
+        return report
+    return {
+        **previous,
+        "interruptedBound": {k: v for k, v in report.items() if k != "completedIteration"},
+    }
 
 
 THRESHOLDS = [0.02, 0.05, 0.12, 0.25]
@@ -188,6 +271,9 @@ def compare(engine, b, uci, nodes):
     def pair(limit):
         best = engine.search(b, limit)[0]
         played = best if best["pv"][0] == uci else engine.search(b, limit, move)[0]
+        if limit > nodes:
+            played = completed(played, nodes)
+            best = played if best["pv"][0] == uci else completed(best, nodes)
         diff = round(best["e"] - played["e"], 6) if None not in (best["e"], played["e"]) else None
         bad = (
             best["bound"]
@@ -225,6 +311,8 @@ def compare(engine, b, uci, nodes):
     )
     if bad:
         events = []
+    if not bad and checking_fork(b, best["pv"]):
+        events.append("Checking knight fork in preferred line")
     alts = []
     if legal > 1 and (events or (loss or 0) > 0.05 or nodes >= 1000000):
         alts = engine.search(b, min(limit, 1000000), count=min(legal, 3))

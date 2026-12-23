@@ -9,6 +9,7 @@ from .db import VERSION, Model, load, rows, settings
 
 
 class Filters(Model):
+    recent: bool = False
     q: str = Field(default="", max_length=150)
     pool: str = ""
     side: str = ""
@@ -126,8 +127,11 @@ def annotated(c, g):
             continue
         line = r["played"]
         score = f"mate {line['mate']}" if line["mate"] is not None else f"{line['cp']} cp"
+        loss = "unavailable" if r["loss"] is None else f"{r['loss']:.4f}"
+        if line["bound"]:
+            score = "bound " + score
         node.comments.append(
-            f"Plytrace v{r['version']} {r['label']}. Mover {score}. Loss {r['loss']}. Best {r['best']['san'][0]}. {' '.join(r['tags'])}"
+            f"Plytrace v{r['version']} {r['label']}. Mover {score}. Loss {loss}. Best {r['best']['san'][0]}. {' '.join(r['tags'])}"
         )
         if r["best"]["pv"][0] != node.move.uci():
             node.parent.add_line([chess.Move.from_uci(m) for m in r["best"]["pv"]])
@@ -148,6 +152,9 @@ def analytics(c, f):
     examples = []
     rivals = []
     profiles: Counter[str] = Counter()
+    if f.recent:
+        sql += " and g.id in (select id from games where owner=? and side is not null order by date desc,ended desc,id desc limit 10)"
+        args.append(owner)
     for g in c.execute(
         "select " + SUMMARY + ",g.plies,j.config" + sql + " order by g.date,g.ended,g.id", args
     ):
@@ -170,7 +177,9 @@ def analytics(c, f):
                 if p["side"] != g["side"]:
                     continue
                 r = load(data)
-                scored.append(r)
+                if r["version"] != VERSION:
+                    continue
+                scored.append({k: r[k] for k in ("label", "loss", "cpLoss")})
                 if r["loss"] is None or r["label"] == "Forced":
                     continue
                 bad = r["loss"] > 0.05

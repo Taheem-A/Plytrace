@@ -65,7 +65,7 @@ def parse(raw):
     if not board.is_valid():
         raise ValueError("Invalid starting position")
     body = "\n".join(lines)
-    depth = last = 0
+    depth = last = variations = 0
     tokens = []
     for i, m in enumerate(TOKEN.finditer(body)):
         if i > 12000 or body[last : m.start()].strip():
@@ -80,6 +80,10 @@ def parse(raw):
             depth -= 1
         elif depth == 0:
             tokens.append(t)
+        else:
+            if "*" in t or t in RESULTS:
+                raise ValueError("Unexpected result in variation")
+            variations += 1
         if not 0 <= depth <= 24:
             raise ValueError("Bad variation structure")
     if depth or body[last:].strip():
@@ -87,11 +91,24 @@ def parse(raw):
     result = tokens.pop() if tokens and tokens[-1] in RESULTS else None
     if not result or h.get("Result", result) != result or any(t in RESULTS or "*" in t for t in tokens):
         raise ValueError("Require matching finished result in movetext and any Result tag")
+    if variations > 3000:
+        raise ValueError("Too many variation moves")
     if not 1 <= len(tokens) <= 1000:
         raise ValueError("Require 1–1000 completed plies")
     g = chess.pgn.read_game(io.StringIO(raw.lstrip("\ufeff")), Visitor=Strict)
     if not g or g.errors or len(list(g.mainline())) != len(tokens):
         raise ValueError("Unrecognized move text")
+    stack = [g]
+    count = 0
+    while stack:
+        parent = stack.pop()
+        for child in parent.variations:
+            if not child.move:
+                raise ValueError("Null move in game")
+            stack.append(child)
+            count += 1
+    if count != len(tokens) + variations:
+        raise ValueError("Unrecognized variation token")
     return board, g, h, result, tokens
 
 
@@ -137,6 +154,13 @@ def replay(board, g, tokens, tc):
             delta = clocks[side] + limit[1] - clock
             if delta >= 0:
                 spent = round(delta, 3)
+        if (
+            limit
+            and clocks.get(side) is not None
+            and clock is not None
+            and clock > clocks[side] + limit[1]
+        ):
+            clock = None
         clocks[side] = clock
         material = sum(
             len(board.pieces(p, c)) * v
@@ -169,7 +193,7 @@ def replay(board, g, tokens, tc):
 
 def ingest(c, owner, raw, study=False, archive=None):
     a = archive or {}
-    if a.get("rules", "chess") != "chess":
+    if a and a.get("rules") != "chess":
         raise ValueError("Unsupported variant")
     board, g, h, result, tokens = parse(raw)
     start = board.fen()
@@ -224,9 +248,6 @@ def ingest(c, owner, raw, study=False, archive=None):
             "resigned",
             "lose",
             "abandoned",
-            "kingofthehill",
-            "threecheck",
-            "bughousepartnerlose",
         }
         if not (
             (result == "1/2-1/2" and set(pair) <= drawn)
@@ -239,10 +260,16 @@ def ingest(c, owner, raw, study=False, archive=None):
             raise ValueError("Unknown or contradictory archive result")
     date = None
     stamp = h.get("UTCDate", h.get("Date", ""))
+    reliable = False
     try:
         date = dt.date.fromisoformat(stamp.replace(".", "-")).isoformat()
-        if not ended and h.get("UTCDate") and h.get("UTCTime"):
-            ended = dt.datetime.fromisoformat(date + "T" + h["UTCTime"] + "+00:00").timestamp()
+        if h.get("UTCDate") and h.get("UTCTime"):
+            dt.datetime.fromisoformat(date + "T" + h["UTCTime"] + "+00:00")
+            reliable = True
+        if not ended and h.get("EndDate") and h.get("EndTime"):
+            ended = dt.datetime.fromisoformat(
+                h["EndDate"].replace(".", "-") + "T" + h["EndTime"] + "+00:00"
+            ).timestamp()
     except ValueError:
         pass
     if a:
@@ -252,7 +279,7 @@ def ingest(c, owner, raw, study=False, archive=None):
     identity = (
         digest([rev, stamp, h["UTCTime"]])
         if date
-        and h.get("UTCDate")
+        and reliable
         and re.fullmatch(r"\d\d:\d\d:\d\d", h.get("UTCTime", ""))
         and "?" not in (w, b)
         else None
@@ -315,7 +342,12 @@ def ingest(c, owner, raw, study=False, archive=None):
     if existing:
         gid = existing["id"]
         status = "Duplicate"
-        if a and (existing["raw"] != raw or existing["rated"] is None or existing["ended"] != ended):
+        if not a and existing["revision"] != rev:
+            raise ValueError("This source link belongs to another game. Check the PGN headers.")
+        if a and any(
+            existing[k] != values[k]
+            for k in ("raw", "rated", "ended", "wr", "br", "pool", "control", "reason", "source")
+        ):
             if existing["revision"] != rev:
                 c.execute("update jobs set status='stale' where game=?", (gid,))
                 values.update(active=None, reviewed=0)

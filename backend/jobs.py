@@ -7,13 +7,13 @@ from .db import VERSION, Settings, db, digest, dump, insert, load, now, one, set
 from .engine import Engine, compare, root, verify
 
 
-def enqueue(c, g, s, priority=10, target=None, answer=None):
+def enqueue(c, g, s, priority=10, target=None, answer=None, sha=None):
     if target is not None and not 0 <= target < g["total"]:
         raise ValueError("Decision outside game")
     kind = "verify" if answer else "focus" if target is not None else "review"
     config = {
         "settings": s.model_dump(include={"threads", "hash", "engine", "preset", "custom"}),
-        "sha": verify(s.engine),
+        "sha": sha or verify(s.engine),
         "nodes": s.nodes,
         "version": VERSION,
     }
@@ -78,6 +78,7 @@ def control(c, jid, action):
 
 def recover(c):
     c.execute("update jobs set status='queued' where status='running'")
+    c.execute("update jobs set status='stale' where json_extract(config,'$.version')!=?", (VERSION,))
 
 
 def claim(c):

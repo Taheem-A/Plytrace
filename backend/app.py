@@ -148,12 +148,14 @@ def synchronize(history: bool = False):
 
 class Import(Model):
     text: str = Field(min_length=1, max_length=5000000)
-    finished: Literal[True]
+    finished: bool = Field(strict=True)
     study: bool = False
 
 
 @app.post("/api/import")
 def manual(data: Import):
+    if not data.finished:
+        raise ValueError("Confirm finished games only")
     if not data.text.strip():
         raise ValueError("Paste a finished game")
     records = list(ingest.split(data.text))
@@ -266,9 +268,15 @@ def queue(data: Queue):
             ]
         if data.ply is not None and len(ids) != 1:
             raise ValueError("Choose one decision")
+        sha = verify(s.engine)
         return [
             jobs.enqueue(
-                c, game(c, i), s, 40 if data.ply is not None else 2 if data.backlog else 10, data.ply
+                c,
+                game(c, i),
+                s,
+                40 if data.ply is not None else 2 if data.backlog else 10,
+                data.ply,
+                sha=sha,
             )
             for i in ids
         ]
@@ -340,6 +348,27 @@ def attempt(pid: int, a: Attempt):
             r = dict(r, played=r["best"], loss=0)
         elif a.move != r["played"]["pv"][0]:
             cfg = load(d["config"])
+            cached = c.execute(
+                """select r.data from results r join jobs j on j.id=r.job
+                where j.game=? and j.revision=(select revision from games where id=j.game) and j.kind='verify'
+                and j.status='completed' and j.target=? and j.answer=? and r.history=?
+                and json_extract(j.config,'$.sha')=? and json_extract(j.config,'$.nodes')=?
+                and json_extract(j.config,'$.version')=? and json_extract(j.config,'$.settings.threads')=?
+                and json_extract(j.config,'$.settings.hash')=? limit 1""",
+                (
+                    d["game"],
+                    d["ply"],
+                    a.move,
+                    d["history"],
+                    cfg["sha"],
+                    cfg["nodes"],
+                    cfg["version"],
+                    cfg["settings"]["threads"],
+                    cfg["settings"]["hash"],
+                ),
+            ).fetchone()
+            if cached:
+                return training.record(c, d, a.move, False, load(cached[0]))
             s = Settings(**cfg["settings"])
             try:
                 if verify(s.engine) != cfg["sha"]:

@@ -60,9 +60,9 @@ with db.db() as c:
     nodes = 0
     for r in results:
         for pair in r["searches"]:
-            nodes += pair["best"]["nodes"]
+            nodes += pair["best"].get("interruptedBound", pair["best"])["nodes"]
             if pair["played"] != pair["best"]:
-                nodes += pair["played"]["nodes"]
+                nodes += pair["played"].get("interruptedBound", pair["played"])["nodes"]
         if r["alternatives"]:
             nodes += max(a["nodes"] for a in r["alternatives"])
     print(

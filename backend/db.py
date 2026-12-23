@@ -13,7 +13,8 @@ from pydantic import BaseModel, ConfigDict, Field
 ROOT = Path(__file__).resolve().parents[1]
 HOME = Path(
     os.getenv(
-        "PLYTRACE_DATA", Path(os.getenv("LOCALAPPDATA", Path.home() / ".local/share")) / "Plytrace"
+        "PLYTRACE_DATA",
+        Path(os.getenv("LOCALAPPDATA", Path.home() / ".local/share")) / "Plytrace" / "Study-v1",
     )
 ).resolve()
 ENGINE = ROOT / ".tools/sf/stockfish/stockfish-windows-x86-64-universal.exe"

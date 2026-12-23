@@ -32,7 +32,7 @@ ACTIVE = """ from puzzles p join jobs j on p.job=j.id join games g on g.id=j.gam
 def due(c):
     return rows(
         c,
-        "select p.id,p.goal,p.stage,p.due,g.opponent,g.date"
+        "select p.id,p.goal,p.stage,p.due,g.opponent,g.date,(select accepted from attempts a where a.puzzle=p.id order by a.id desc limit 1) last"
         + ACTIVE
         + "order by (p.due<=?) desc,p.impact desc,p.due",
         settings(c).owner,
@@ -62,6 +62,10 @@ def grade(goal, r):
 def record(c, d, answer, reveal, r=None):
     original = load(d["data"])
     ok = False if reveal else grade(d["goal"], r)
+    if not reveal and d["goal"] == "Find the forced mate" and (r["best"]["mate"] or 0) <= 0:
+        ok = None
+    if not reveal and d["goal"] == "Avoid forced mate" and (r["best"]["mate"] or 0) < 0:
+        ok = None
     if ok is None:
         return {"unavailable": "Unstable comparison. This attempt was not graded."}
     stage = min(5, d["stage"] + 1) if ok else 0

@@ -10,6 +10,7 @@ import time
 import httpx
 
 from .db import db, digest, dump, insert, load, now, rows, settings
+from .engine import verify
 from .ingest import ingest
 from .jobs import enqueue
 
@@ -166,7 +167,7 @@ def sync(s, client, history=False, stop=None):
                         "insert or replace into skipped values(?,?,?,?)",
                         (
                             owner,
-                            str(a.get("url") if isinstance(a, dict) else None) or digest(a),
+                            str(a.get("url") or digest(a)) if isinstance(a, dict) else digest(a),
                             now(),
                             str(exc)[:160],
                         ),
@@ -183,13 +184,16 @@ def sync(s, client, history=False, stop=None):
         if i == 0 and s.auto:
             try:
                 with db(True) as c:
+                    if settings(c).owner != owner:
+                        return len(imported)
+                    sha = verify(s.engine)
                     for g in rows(
                         c,
                         "select * from games where owner=? and side is not null and rated is not null order by ended desc limit 10",
                         owner,
                     ):
                         if not g["active"]:
-                            enqueue(c, g, s, 1)
+                            enqueue(c, g, s, 1, sha=sha)
             except (ValueError, OSError):
                 pass
     return len(imported)
