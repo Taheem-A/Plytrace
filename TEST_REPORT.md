@@ -2,6 +2,29 @@
 
 Executed locally on Windows x64 on December 22–23, 2026. The live check and the isolated fixtures used different SQLite directories. No personal games or exported files are in Git.
 
+## Analysis Engine 2.0 · December 23
+
+Baseline a8e7f3e passed 73 backend tests and 8 frontend tests on this machine. Before replacing latest-ten dispatch the new regression observed 10 jobs after two syncs in both the 12 and 112 game cases. Post-change cases cover 0, 1, 10, 12 and 112, repeated cached sync, conditional requests, durable month catch-up, unavailable engine restoration, opt-in history, profile/revision changes, pause, exclusion, cancellation, concurrent enqueue and fairness. A database built from migrations 001 and 002 with 132 games retained its paused job. Excluding one more and authorizing 130 scheduled all 130 across a restart and bounded batches.
+
+### Data protection and migration
+
+Took a SQLite online backup using a read-only connection. All migration work used disposable copies with no worker. Two opens of the updated database preserved the values in every pre-existing non-migration column of all ten data tables. Counts included 2,071 games and imports, 2,075 jobs, 1,941 results, 165 puzzles and 7 attempts. SQLite integrity and foreign-key checks passed. Thirty completed active reviews covered 1,915 decisions and 7,123 legally replayed saved lines. Annotated exports reproduced the mainline moves. There were 11 Standard and 19 Deep completed active reviews, 2,041 existing queued Deep reviews, one additional paused job and no unqueued historical games. No Quality or Exhaustive results were inferred. A separate copy returned all 2,071 games under Legacy and zero under either high-budget filter. Four local status calls with workers stopped took 0.097–0.184 seconds.
+
+Use `.venv\Scripts\python.exe -m scripts.validate_upgrade path-to-backup.sqlite` on a standalone backup. The script copies that file to a fresh directory. Keep personal backups and logs private. The normal `.\start.ps1 -Check` test used PLYTRACE_OFFLINE=1, a new directory, port 18796 and zero games. It detected Stockfish 19 and shut down cleanly.
+
+### Native and simulated evidence
+
+- [Measured benchmark and exact corpus](docs/ENGINE_BENCHMARK.md) cover 17 unrestricted calls, 217,219,702 nodes and 68.651 seconds summed wall time through 50M. A real Quality matched pair, legal line checks, cooperative stop of a 100M target, subsequent reuse, process kill/restart and atomic upgrade selection were exercised with the trusted local binary. No full 100M completion or archive-wide analysis was required for those measurements.
+- Deterministic tests cover 45/60-second boundary behavior with controlled ages, stale generations, partial and bound reports, asymmetric work, iteration changes and rechecks at the classifier bands. A controlled UCI subprocess ignored stop. The first test exposed a cleanup error obscuring timeout. The final implementation preserves the timeout and confirms child exit after the four-second fallback.
+- No authorized Lc0 build or network was installed. A controlled subprocess used the real python-chess UCI transport for option discovery, WDL, restricted roots, limitations, job isolation, cancellation and retry. The browser's ready and failure states used fixture responses. GPU attribution logic was tested with synthetic samples. No native Lc0 performance or GPU acceleration was demonstrated. Syzygy used synthetic manifest and probe fixtures covering header, trust, rule context, successor perspective, missing DTZ, cursed/blessed outcomes and terminal positions. No real table files were available. No engine, driver, weights or tables were installed.
+- All network sync tests used fixtures. The browser used the production bundle and an offline temporary service. Desktop geometry checks ran at 1920×1080, 1440×900, 1366×768 and 1280×720 with 1024×820 and 390×844 compact checks. The initial 720px turning point overflow was fixed by moving history below the overview. The walkthrough exercises settings bounds, live targets and delivery, an active Standard review during Quality work, pause/resume/cancel, board navigation, marks, line playback, stale responses, Practice and export. Equality checks cover saved scores, statistics, notes, PGN and plies after cancellation. Failed primary activation was checked at backend level.
+
+[Engine settings](docs/screenshots/fixture-engine-settings.png) · [Live queue](docs/screenshots/fixture-engine-queue.png) · [Upgrade](docs/screenshots/fixture-upgrade.png) · [Simulated verification](docs/screenshots/fixture-mock-verification.png). Only the settings screenshot masks the temporary local storage path.
+
+### Verification commands
+
+From the project root, run `.\verify.ps1`. Windows x64 with Python 3.14 and python-chess 2.0.0 passed Ruff, mypy on 19 source files and 107 pytest cases with zero skipped in 130.89 s on the final backend run. Node 24 passed ESLint, 8 Vitest cases across 2 files, TypeScript and the Vite production build. The one Python warning concerns the Starlette TestClient httpx transition. Rolldown emitted two nonfatal lucide-react module directive warnings. The full script exited 0, including the production walkthrough in Chrome 159.0.8154.113 with real Stockfish 19. Run `.venv\Scripts\python.exe -m scripts.quality_benchmark` separately to repeat the four-position measurement.
+
 ## Review Studio refinement, December 23
 
 The refinement started from e3cc6e3. The baseline used the already-running local server, with no restart. The existing 177-ply review required 1,495 CSS pixels of page height at 1440×900. Baseline screenshots and the consistent SQLite backup are private, ignored files under .local.

@@ -1,4 +1,4 @@
-# Analysis methodology · scores 1.0 and classifier 2.0
+# Analysis methodology · evidence 2.0, numerical contract 1.0 and classifier 2.0
 
 ## What a score means
 
@@ -11,9 +11,11 @@ At every decision reconstruct the complete move stack from the initial board. Th
 | Preview | 100,000 | 333,333 |
 | Standard | 300,000 | 1,000,000 |
 | Deep | 1,500,000 | 5,000,000 |
-| Custom | 10,000–3,000,000 | min(5,000,000, round(10 × primary / 3)) |
+| Quality | 10,000,000 | 30,000,000 then at most 50,000,000 |
+| Exhaustive | 30,000,000 | 50,000,000 then at most 100,000,000 |
+| Custom | 10,000–100,000,000 | Explicit cap from the base to 100,000,000 |
 
-Extra MultiPV searches show up to three legal candidates, capped at one million nodes. Use them for major errors, events and high-budget reviews. The primary comparison remains independent. Deep position checks and exercise verification do not replace full-game results. Repeated identical requests reuse checkpoints.
+Extra MultiPV searches show up to three legal candidates sharing one allocation. Preview, Standard and Deep cap this allocation at the smaller of refinement and 1M. For Quality and Exhaustive allocate 5M and 10M respectively, doubled after refinement. For Custom allocate the larger of base and 1M up to the cap, doubled after refinement within that cap. Defense checks use the same allocation. Use them for major errors, events and high-budget reviews. The primary comparison remains independent. Deep position checks and exercise verification do not replace full-game results. Repeated identical requests reuse checkpoints.
 
 ### Perspective and uncertainty
 
@@ -24,6 +26,22 @@ Graph height uses asinh(clamp(cp, −1200, 1200) / 40) / asinh(30). The horizont
 For native counts W, D and L, expectation = (W + D/2)/(W + D + L). A positive forced mate maps to 1 and negative to 0 for comparison only. A terminal position after the move overrides expectation with its exact chess result, including 0.5 for an automatic draw. Stop displayed variations at the first automatic outcome, even when Stockfish supplies king moves beyond insufficient material. Claimable draws are not automatically claimed. Repetition and half-move rules use the full history.
 
 Refine both primary searches at a common increased ceiling for a bound, missing expectation, played improvement above 0.002, contradictory mate direction, a mate change, loss ≥0.20 or distance ≤0.003 from a current or original label boundary. Inspect individual UCI info messages to avoid carrying forward old bound flags. When the refined search ends in a bound, a previous fully scored iteration from that search can qualify only if its node count reaches the initial budget, its first move agrees with the final PV and bestmove, the mate score is identical, and expectations differ by at most 0.03. Record the interrupted bound separately. Otherwise keep the bound and mark the comparison unclassified. A stable first and refined search that change label by more than 0.08 in loss also produce an unclassified result. Numerical differences are rounded to six decimals for threshold comparisons.
+
+### Search policy sf-2.0
+
+Each escalation starts both root searches again, with reuse only on a match. For example a critical Quality decision can request 2 × (10 + 30 + 50) million nodes before panels. Single pass and rechecked describe usable evidence. Neither is a calibrated confidence rating or proof. The worker records the work once per UCI invocation and keeps the final scored report, relevant preceding iteration fields, comparisons, candidates, responses and reasons. Node counts can overshoot. A score without a bound flag is an engine estimate. Actual search work can exceed the work associated with an accepted completed iteration.
+
+The adaptive profiles use the classifier bands 0.02, 0.05, 0.10 and 0.20, with ±0.003 tolerance on rounded loss. Other first-pass triggers include sign change, focused request, mate transition, large loss, missing WDL expectation, inconsistent pair, bound, final move mismatch, short delivery and instability. A preferred root move change, mate-direction change or expectation shift over 0.08 across the last two distinct scored depths triggers a recheck. Compare the last two valid search stages similarly, including absolute loss change over 0.08. Non-mating pairs below an 80% smaller-to-larger effective node ratio require review. Recheck a candidate gap within 0.03 of the exceptional-label gap of 0.18 or a contradicting panel leader with expectation differing by more than 0.08. A stable large loss of at least 0.20 or a mate transition still receives the final adaptive stage. Custom has one distinct optional follow-up. Legacy profiles retain their original additional raw-label boundaries and lower ceilings.
+
+Stop when stable or at the last available target. Persistent reliability or stability failures yield Unclassified with no numerical loss. An explicit per-search time cap stops escalation if reached in a matched search. A stopped panel cannot substantiate an exceptional label. Unresolved decisions remain auditable and excluded from quality. A completed review means a result record for each recorded decision, including explicit Unclassified decisions. A user stop never fabricates a result. The chart and primary classification ignore secondary verification and direct tablebase probes.
+
+### Supplemental evidence
+
+Stockfish advertises SyzygyPath, SyzygyProbeLimit and Syzygy50MoveRule. On the pinned build the limit reaches seven pieces. Trusted sets enable the rule and cap probing at the lesser of engine and manifest maxima. A file count or maximum gives no guarantee of complete coverage. Engine hits are cumulative within a call and summed over distinct primary calls. They can occur below the root.
+
+Direct confirmation is conservative. Require a nonterminal fresh zero-clock root without castling rights and direct WDL and DTZ probes for the root and each distinct compared successor, or an actual terminal successor. Invert the successor sign for the mover. Check rule history, claims, repetition, DTZ consistency and distance from the fifty-move boundary. A missing dependency or rule ambiguity keeps ordinary search evidence. Native table codes are +2 win, +1 cursed win, 0 draw, −1 blessed loss and −2 loss. The ±1 outcomes draw under correct fifty-move claims. DTZ measures distance to zeroing under table conventions and does not give mate distance. See [Syzygy semantics](https://python-chess.readthedocs.io/en/latest/syzygy.html).
+
+Manual Lc0 verification uses independently pinned engine and network, the same legal root, fresh UCI games and restricted roots when supported. Provisional defaults are 5,000 visits and 30 seconds per call, adjustable to 100–200,000 visits and 1–300 seconds. Native mover WDL alone supports a numerical neural loss. Missing WDL, unsupported restrictions, bounds, budget shortfall or material reversal leave it unavailable. Different root choices, mate signals or a difference of at least ten percentage points in the two engines' respective loss estimates invite a manual check. Neither model determines the other's grade.
 
 ### Scoring
 
