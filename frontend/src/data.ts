@@ -73,6 +73,8 @@ export interface Game {
   active: number;
 }
 export interface Ply {
+  phase: string;
+  history: string;
   pre: string;
   post: string;
   side: Side;
@@ -110,7 +112,16 @@ export interface Score {
   loss: number | null;
   cpLoss: number | null;
   alternatives: Line[];
+  defenses?: Line[];
   refined: boolean;
+  base: string;
+  context: string;
+  classifier: string;
+  needsCheck: boolean;
+  observation?: string;
+  tactic?: string;
+  subsets: string[];
+  legal: number;
 }
 export interface Stats {
   quality: number | null;
@@ -150,7 +161,7 @@ export interface Point {
   quality: number | null;
   loss: number | null;
   n: number;
-  critical: number;
+  blunders: number;
   mates: number;
 }
 export interface Report {

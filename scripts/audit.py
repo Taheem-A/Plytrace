@@ -26,6 +26,8 @@ def audit():
         ):
             g = dict(row)
             stats["reviews"] += 1
+            view = reports.detail(c, g.copy())
+            assert len(view["scores"]) == g["total"]
             raw = chess.pgn.read_game(io.StringIO(g["raw"]))
             annotated = chess.pgn.read_game(io.StringIO(reports.annotated(c, g.copy())))
             assert raw and annotated and not raw.errors and not annotated.errors
@@ -43,7 +45,7 @@ def audit():
                 )
                 data = db.load(r["data"])
                 stats["plies"] += 1
-                stats[data["label"]] += 1
+                stats[view["scores"][i]["label"]] += 1
                 assert data["played"]["pv"][0] == move.uci()
                 for l in [data["best"], data["played"], *data["alternatives"]]:
                     root = b.copy()

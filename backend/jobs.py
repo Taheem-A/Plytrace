@@ -2,13 +2,14 @@ import logging
 import threading
 import time
 
-from . import training
+from . import study, training
+from .classify import CLASSIFIER
 from .db import VERSION, Settings, db, digest, dump, insert, load, now, one, settings
 from .engine import Engine, compare, root, verify
 
 
-def enqueue(c, g, s, priority=10, target=None, answer=None, sha=None):
-    if target is not None and not 0 <= target < g["total"]:
+def enqueue(c, g, s, priority=10, target=None, answer=None, sha=None, branch=None):
+    if target is not None and not 0 <= target < g["total"] + int(bool(branch)):
         raise ValueError("Decision outside game")
     kind = "verify" if answer else "focus" if target is not None else "review"
     config = {
@@ -17,8 +18,22 @@ def enqueue(c, g, s, priority=10, target=None, answer=None, sha=None):
         "nodes": s.nodes,
         "version": VERSION,
     }
+    if branch:
+        kind = "branch"
+        config["branch"] = branch
+    if kind in ("branch", "focus"):
+        config["classifier"] = CLASSIFIER
     key = digest([g["id"], g["revision"], config, target, answer])
     previous = c.execute("select * from jobs where key=?", (key,)).fetchone()
+    if (
+        branch
+        and (not previous or previous["status"] not in ("queued", "running", "completed"))
+        and c.execute(
+            "select count(*) from jobs where kind='branch' and status in ('queued','running')"
+        ).fetchone()[0]
+        >= 6
+    ):
+        raise ValueError("Preview queue is full. Retry shortly.")
     if previous:
         jid = previous["id"]
         if priority >= 10:
@@ -129,17 +144,22 @@ class Worker:
         cfg = load(j["config"])
         s = Settings(**cfg["settings"])
         i = j["target"] if j["target"] is not None else j["done"]
-        p = load(g["plies"])[i]
         if cfg["version"] != VERSION or g["revision"] != j["revision"]:
             with db(True) as c:
                 c.execute("update jobs set status='stale' where id=?", (j["id"],))
             return
+        if j["kind"] == "branch":
+            b, _ = study.replay(g, i, cfg["branch"][:-1])
+            p = study.decision(b, cfg["branch"][-1])
+        else:
+            b = root(g, i)
+            p = load(g["plies"])[i]
         with self.lock:
             e = self.ensure(s)
             if e.meta["sha"] != cfg["sha"]:
                 raise ValueError("Engine changed. Queue a new analysis.")
             cfg["engine"] = e.meta
-            result = compare(e, root(g, i), j["answer"] or p["uci"], cfg["nodes"])
+            result = compare(e, b, j["answer"] or p["uci"], cfg["nodes"])
         with db(True) as c:
             status = one(c, "select status from jobs where id=?", j["id"])["status"]
             if status in ("canceled", "stale"):

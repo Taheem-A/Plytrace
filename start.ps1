@@ -6,7 +6,7 @@ Push-Location $PSScriptRoot
 $previousPort=$env:PLYTRACE_PORT
 $previousData=$env:PLYTRACE_DATA
 try {
-  if (!(Test-Path .venv\Scripts\python.exe) -or !(Test-Path frontend\dist\index.html)) {throw "Run setup.ps1 first."}
+  if (!(Test-Path .venv\Scripts\python.exe) -or !(Test-Path frontend\dist\studio\index.html)) {throw "Run setup.ps1 first."}
   $env:PLYTRACE_PORT="$Port"
   if ($DataDirectory) { $env:PLYTRACE_DATA=$DataDirectory }
   Write-Host "Plytrace at http://127.0.0.1:$Port/ after startup. Press Ctrl+C here to stop."

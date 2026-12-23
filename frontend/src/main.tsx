@@ -19,6 +19,7 @@ import {
 import "@fontsource-variable/inter";
 import "@fontsource-variable/newsreader";
 import "./style.css";
+import "./studio.css";
 import { api, go, tell, useData, type Status } from "./data";
 import { Home, Library, Importer } from "./Library";
 import { Studio } from "./Studio";

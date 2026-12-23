@@ -12,7 +12,7 @@ The React client uses a hash route and same-origin JSON requests. FastAPI serves
 - **backend/training.py** derives one-step puzzles from active personal decisions. History and goal form the per-owner uniqueness key. Attempts store timing, answer, reveal status, acceptance and analysis evidence. The exercise response has the position, side, legal choices and objective only. A fresh alternate verification runs as a high priority job and results are reused.
 - **backend/reports.py** handles filters, coverage, selected active result sets, annotated PGN and aggregate statistics. Compact aggregates retain label, loss and cp loss instead of every PV in memory. The library requests 30 records per page.
 - **backend/app.py** exposes the service. It rejects foreign hosts, cross-site origins and mutations without the custom header and JSON request. The production shell sets no-store, frame, MIME, referrer and content security headers. Vite proxies /api in development. The server treats text as data. React renders comments via text nodes. ZIP paths use numeric IDs. Backups use SQLite's online backup API.
-- **frontend/src** separates the typed data client, SVG board, library and importer, review and timeline, practice and charts, operations and navigation. Browser legality is a convenience for guessing. The server replays branches and verifies exercise moves. Themes are stored locally in the browser.
+- **frontend/src** separates the typed data client, SVG board, library and importer, review and timeline, practice and charts, operations and navigation. Browser legality assists guessing and study input. The server replays branches and verifies exercise moves. Themes are stored locally in the browser.
 
 ## Service map
 
@@ -23,7 +23,8 @@ The React client uses a hash route and same-origin JSON requests. FastAPI serves
 | GET games, games/{id}, games/{id}/pgn | Filter, read, export raw or annotated PGN |
 | POST games/{id}, games/{id}/line | Save notes/status, replay a bounded variation from an accepted decision |
 | POST queue, jobs/{id}/{action} | Queue reviews or a position check, pause, resume, prioritize, retry and cancel |
-| GET focus/{id}, analytics | Separate deep result, filtered insights |
+| POST games/{id}/explore | Validate a completed anchor and ordered branch, deduplicate a preview or deep job |
+| GET focus/{id}, analytics | Owner-scoped deep or branch result, filtered insights |
 | GET practice, practice/{id}, check/{id} | Due order, blinded board and verification state |
 | POST practice/{id} | Submit one legal move or explicitly reveal |
 | GET export/backup, export/personal | All-profile SQLite snapshot or current-profile ZIP |
@@ -32,7 +33,7 @@ Ply indices in API paths, results and exercise sources are zero based. Recorded 
 
 ## Limits
 
-Mutation body limit 6 MB. Manual import accepts up to 5 million characters, 500 header-delimited games, 300,000 characters per game, 1,000 mainline half-moves, 3,000 variation moves and nesting 24. Variation previews allow 128 moves. Monthly JSON is limited to 32 MB and 10,000 entries. Auto-analysis is limited to the newest ten on sync. Manual bulk requests support 500 IDs or explicitly confirmed unqueued history. The queue view shows the first 200 jobs with running and pending work first. All processing uses local CPU, disk and memory.
+Mutation body limit 6 MB. Manual import accepts up to 5 million characters, 500 header-delimited games, 300,000 characters per game, 1,000 mainline half-moves, 3,000 variation moves and nesting 24. A line request allows a prefix of 64 moves and 128 illustrative moves. Each playable variation allows 64 moves. An anchor is the number of mainline half-moves already played, including zero or the full length of a game that did not end on a terminal board. Branch jobs include the complete path, resource settings, numerical version and classifier version in their cache identity. They use the same worker and never become the active review. Up to six queued or running branches can wait for a turn. The frontend debounces by 160 ms, polls at 400 ms and ignores results for superseded requests. An existing search may finish after navigation. Durable branch cache entries stay in SQLite and backups. They do not appear in the review queue, PGN exports, exercises or analytics. Monthly JSON is limited to 32 MB and 10,000 entries. Auto-analysis is limited to the newest ten on sync. Manual bulk requests support 500 IDs or explicitly confirmed unqueued history. The queue view shows the first 200 jobs with running and pending work first. All processing uses local CPU, disk and memory.
 
 ## Validation
 

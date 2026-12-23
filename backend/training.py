@@ -1,9 +1,12 @@
+from .classify import classify
 from .db import dump, insert, load, now, one, rows, settings
 from .engine import root
 
 
 def create(c, g, job, i, r):
-    p = load(g["plies"])[i]
+    ps = load(g["plies"])
+    p = ps[i]
+    r = classify(ps, i, r)
     if g["side"] != p["side"] or r["loss"] is None:
         return
     mate = any("mate" in t for t in r["tags"])

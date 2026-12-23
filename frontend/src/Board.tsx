@@ -65,7 +65,7 @@ export function squares(fen: string, side: Side) {
   }));
   return side === "black" ? list.reverse() : list;
 }
-const names: Record<string, string> = {
+export const names: Record<string, string> = {
   p: "pawn",
   k: "king",
   q: "queen",

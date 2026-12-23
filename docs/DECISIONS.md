@@ -8,3 +8,11 @@
 - Real Stockfish sometimes emits legal-looking moves after a terminal draw. Cut the PV at the automatic outcome before saving it or showing material explanations. Reject illegal moves before that boundary.
 - Keep startup data in a dedicated Study-v1 directory to avoid sharing tables or caches with other applications. Avoid destructive reset actions. Restore or start fresh in a separate directory.
 - The chart and board renderers are original React/SVG components. No third-party chart library was needed. Stockfish is the only evaluator. Verified line facts and a deliberately narrow checking knight fork rule avoid unsupported coaching claims.
+
+## Review Studio refinement
+
+- Keep the original service running and build to frontend/dist/studio. A newly launched service serves this directory. This keeps the previous browser bundle paired with the existing backend until normal shutdown.
+- Preserve the database schema, numerical method v1.0, Stockfish provenance, raw PGNs, active jobs and attempts. Derive classifier 2.0 from compatible evidence, including for Insights and annotated exports. Opening names in the library still come from metadata. Only the Book test uses the pinned CC0 prefix index.
+- Extend the existing Studio with isolated review controls and reuse the original square mapping and SVG pieces. Practice and Inbox retain their existing board. Existing controls covered navigation, guessing, notes, engine lines and separate deep checks. The new work adds the synchronized overview, horizontal bar, gap-aware graph, manual marks, motion, verified evidence and editable temporary branches.
+- Keep the recorded position count distinct from the hypothetical cursor. Branch work uses one worker with a separate cache identity and bounded queue. Legal replay validates displayed facts. The board uses dashed previews, verified attack geometry, absolute pins, relative pins with an explicit legal reply, and defenses with a legal recapture. Examples never imply the opponent must cooperate.
+- Default to the actual initial position. Omit optional celebrations and automated featured positions. Omit estimated Elo until a representative held-out study can establish calibration. No new paid dependency or remote game submission.

@@ -72,7 +72,24 @@ def test_puzzle_and_analytics_provenance():
                     "label": "Slip" if k == 1 else "Error",
                     "version": db.VERSION,
                     "tags": [],
-                    "best": {"e": 0.8},
+                    "best": {
+                        "e": 0.8,
+                        "pv": ["e2e4"],
+                        "san": ["e4"],
+                        "mate": None,
+                        "limit": 300000,
+                        "bound": False,
+                    },
+                    "played": {
+                        "e": 0.72 if k == 1 else 0.6,
+                        "pv": [ps[i]["uci"]],
+                        "san": [ps[i]["san"]],
+                        "mate": None,
+                        "limit": 300000,
+                        "bound": False,
+                    },
+                    "legal": 20,
+                    "refined": False,
                 }
                 db.insert(c, "results", job=j, ply=i, history=ps[i]["history"], data=db.dump(r))
                 training.create(c, g, j, i, r)

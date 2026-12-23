@@ -5,6 +5,7 @@ from statistics import mean
 import chess.pgn
 from pydantic import Field
 
+from .classify import CLASSIFIER, interpreted
 from .db import VERSION, Model, load, rows, settings
 
 
@@ -87,7 +88,7 @@ def summary(scores, total):
         "total": total,
         "covered": len(scores),
         "labels": Counter(s["label"] for s in scores),
-        "version": VERSION,
+        "version": CLASSIFIER,
     }
 
 
@@ -100,9 +101,7 @@ def detail(c, g):
         j = c.execute("select * from jobs where id=?", (g["active"],)).fetchone()
         cfg = load(j["config"])
         g.update(status=j["status"], done=j["done"], error=j["error"])
-        scores = {
-            i: load(d) for i, d in c.execute("select ply,data from results where job=?", (g["active"],))
-        }
+        scores = interpreted(c, g, ps, cfg)
     stats = {}
     for side in ("white", "black"):
         indices = [i for i, p in enumerate(ps) if p["side"] == side]
@@ -131,7 +130,7 @@ def annotated(c, g):
         if line["bound"]:
             score = "bound " + score
         node.comments.append(
-            f"Plytrace v{r['version']} {r['label']}. Mover {score}. Loss {loss}. Best {r['best']['san'][0]}. {' '.join(r['tags'])}"
+            f"Plytrace v{r['classifier']} {r['label']}. Mover {score}. Loss {loss}. Best {r['best']['san'][0]}. {' '.join(r['tags'])}"
         )
         if r["best"]["pv"][0] != node.move.uci():
             node.parent.add_line([chess.Move.from_uci(m) for m in r["best"]["pv"]])
@@ -172,12 +171,9 @@ def analytics(c, f):
         if g["config"] and load(g["config"])["version"] == VERSION:
             cfg = load(g["config"])
             profiles[f"{cfg['sha'][:8]} · {cfg['nodes']:,} nodes"] += 1
-            for i, data in c.execute("select ply,data from results where job=?", (g["active"],)):
+            for i, r in interpreted(c, g, ps, cfg).items():
                 p = ps[i]
                 if p["side"] != g["side"]:
-                    continue
-                r = load(data)
-                if r["version"] != VERSION:
                     continue
                 scored.append({k: r[k] for k in ("label", "loss", "cpLoss")})
                 if r["loss"] is None or r["label"] == "Forced":
@@ -215,7 +211,7 @@ def analytics(c, f):
                 "quality": s["quality"],
                 "n": s["n"],
                 "loss": s["loss"],
-                "critical": s["labels"]["Critical"],
+                "blunders": s["labels"]["Blunder"],
                 "mates": mates,
             }
         )

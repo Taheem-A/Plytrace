@@ -293,11 +293,19 @@ def compare(engine, b, uci, nodes):
 
     best, played, diff, bad, events = pair(nodes)
     limit = min(5000000, round(nodes * 10 / 3))
-    if bad or events or diff >= 0.25 or any(abs(diff - t) <= 0.003 for t in THRESHOLDS):
+    if bad or events or diff >= 0.20 or any(abs(diff - t) <= 0.003 for t in (*THRESHOLDS, 0.10, 0.20)):
         old = diff
         was_bad = bad
         best, played, diff, bad, events = pair(limit)
-        if not was_bad and not bad and abs(old - diff) > 0.08 and label(old) != label(diff):
+        if (
+            not was_bad
+            and not bad
+            and abs(old - diff) > 0.08
+            and (
+                label(old) != label(diff)
+                or any(min(old, diff) <= t < max(old, diff) for t in (0.10, 0.20))
+            )
+        ):
             bad = True
     loss = None if bad else max(0, diff)
     name = (
@@ -329,6 +337,21 @@ def compare(engine, b, uci, nodes):
             and alts[0]["e"] - max(a["e"] for a in alts[1:]) > 0.15
         ):
             events.append("Only strong move")
+    defenses = []
+    if (
+        not bad
+        and nodes >= 1000000
+        and legal >= 3
+        and best is played
+        and not b.is_capture(move)
+        and b.piece_type_at(move.from_square) in (2, 3, 4, 5)
+        and len(played["pv"]) >= 4
+    ):
+        after = b.copy()
+        after.push(move)
+        count = after.legal_moves.count()
+        if 2 <= count <= 3 and after.parse_uci(played["pv"][1]).to_square == move.to_square:
+            defenses = engine.search(after, 1000000, count=count)
     cp = None if bad or None in (best["cp"], played["cp"]) else max(0, best["cp"] - played["cp"])
     return {
         "best": best,
@@ -338,6 +361,7 @@ def compare(engine, b, uci, nodes):
         "label": name,
         "tags": events,
         "alternatives": alts,
+        "defenses": defenses,
         "refined": len(searches) > 1,
         "searches": searches,
         "legal": legal,

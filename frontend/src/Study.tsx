@@ -237,7 +237,7 @@ function ExerciseView({
     </div>
   );
 }
-type Metric = "rating" | "quality" | "loss" | "critical" | "mates";
+type Metric = "rating" | "quality" | "loss" | "blunders" | "mates";
 function Trend({ points }: { points: Point[] }) {
   const [metric, select] = useState<Metric>("rating");
   const list = points.filter((p) => p.date);
@@ -258,7 +258,7 @@ function Trend({ points }: { points: Point[] }) {
               rating: "Rating at game",
               quality: "Move Quality per game",
               loss: "Mean loss per game",
-              critical: "Critical moves",
+              blunders: "Blunders",
               mates: "Mate events",
             }[metric]
           }
@@ -268,7 +268,7 @@ function Trend({ points }: { points: Point[] }) {
           label="Trend"
           value={metric}
           change={(m) => select(m as Metric)}
-          options={["rating", "quality", "loss", "critical", "mates"]}
+          options={["rating", "quality", "loss", "blunders", "mates"]}
         />
       </div>
       {!nums.length ? (
@@ -505,7 +505,7 @@ export function Analytics({ status, tick }: Context) {
               <h3>Time pressure</h3>
               {Object.entries(r.pressure).map(([k, [n, b]]) => (
                 <div key={k}>
-                  {k} · {b}/{n} slips or worse ({pct(b / n)})
+                  {k} · {b}/{n} above 5% loss ({pct(b / n)})
                 </div>
               ))}
               <small>

@@ -13,6 +13,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from backend import db
 from backend.app import app
+from tests.e2e.studio import geometry, gestures, special, variation
 from tests.fixtures import FOOL, OTHERS, TACTIC
 
 os.environ["PLYTRACE_OFFLINE"] = "1"
@@ -59,6 +60,7 @@ def walkthrough():
                         page.evaluate("document.fonts.ready")
                         page.evaluate("window.scrollTo(0,0)")
                         page.mouse.move(0, 0)
+                        page.wait_for_timeout(200)
                         page.screenshot(path="docs/screenshots/fixture-" + name + ".png", full_page=True)
                         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), name
 
@@ -85,21 +87,51 @@ def walkthrough():
                         btn("Review").first.click()
                         expect(page.locator(".square")).to_have_count(64)
                         assert page.locator(".square").first.get_attribute("title").startswith("h1")
+                        expect(page.locator(".overview")).to_contain_text("No verified turning point")
+                        expect(page.locator(".balance strong")).to_have_text("Not scored")
                         btn("Start").click()
                         page.keyboard.press("ArrowRight")
                         expect(page.locator(".position")).to_contain_text("After 1.e4")
                         btn("Flip board").click()
                         btn("Flip board").click()
                         btn("Analyze game").click()
-                        expect(page.locator(".summary")).to_contain_text("completed", timeout=60000)
+                        expect(page.locator(".progressText")).to_contain_text("completed", timeout=60000)
+                        page.set_viewport_size({"width": 1440, "height": 900})
+                        btn("Start").click()
+                        expect(page.locator(".overview")).to_contain_text("Turning point")
+                        assert page.locator(".signal svg").bounding_box()["width"] > 400
+                        geometry(page, btn)
+                        gestures(page, btn)
+                        shot("overview")
                         btn("Decisions").click()
-                        page.locator(".moves button", has_text="Nf6").click()
+                        page.locator(".record button", has_text="Nf6").click()
                         expect(page.locator(".event").first).to_contain_text("Allowed forced mate")
-                        page.locator(".line").first.click()
+                        btn("Moves").click()
+                        expect(page.locator(".readout")).to_contain_text(
+                            "blocks the route from h5 to f7"
+                        )
+                        shot("decision")
+                        btn("Show why").click()
+                        expect(page.locator(".proof[data-path]")).to_have_count(1)
+                        page.locator("[data-square=e5]").click(button="right")
+                        btn("Clear annotations").click()
+                        expect(page.locator("path.proof")).to_have_count(1)
+                        btn("Better line").first.click()
+                        expect(page.locator(".proof[data-path]")).to_have_attribute("data-path", "g7g6")
+                        btn("Forward").click()
+                        expect(page.locator(".proof[data-path]")).to_have_attribute("data-path", "g6h5")
+                        page.get_by_label("Show evidence").uncheck()
+                        expect(page.locator("path.proof")).to_have_count(0)
+                        page.get_by_label("Show evidence").check()
+                        btn("Played line").click()
+                        expect(page.locator(".proof[data-path]")).to_have_attribute("data-path", "g8f6")
+                        btn("Forward").click()
+                        btn("Forward").click()
+                        shot("explanation")
                         expect(btn("Mainline")).to_be_visible()
                         btn("Mainline").click()
                         btn("Guess move").click()
-                        expect(page.locator(".line,.meter,.arrows,.plot")).to_have_count(0)
+                        expect(page.locator(".compare,.balance,.arrows,.trajectory")).to_have_count(0)
                         btn("Reveal comparison").click()
                         btn("Notes").click()
                         page.get_by_label("Study notes").fill(
@@ -116,6 +148,16 @@ def walkthrough():
                         btn("Ply 6").click()
                         btn("Compare before move").click()
                         shot("studio")
+                        page.locator("[data-square=g7]").click()
+                        page.locator("[data-square=g6]").click()
+                        expect(page.locator(".searchState")).to_contain_text("completed", timeout=30000)
+                        expect(page.locator(".readout")).to_contain_text("queen on h5")
+                        shot("variation")
+                        btn("Deep check").click()
+                        expect(page.locator(".searchState")).to_contain_text("completed", timeout=30000)
+                        expect(page.locator(".searchState")).to_contain_text("1,500,000")
+                        btn("Preview").click()
+                        variation(page, btn)
                         page.set_viewport_size({"width": 390, "height": 844})
                         shot("compact")
                         page.set_viewport_size({"width": 1024, "height": 820})
@@ -123,6 +165,7 @@ def walkthrough():
                         shot("dark")
                         btn("Toggle theme").click()
                         page.set_viewport_size({"width": 1440, "height": 1000})
+                        btn("Notes").click()
                         with page.expect_download() as down:
                             page.get_by_text("Annotated PGN", exact=True).click()
                         assert "Plytrace" in down.value.path().read_text()
@@ -164,6 +207,7 @@ def walkthrough():
                         expect(btn("Analyze again")).to_be_disabled()
                         btn("End").click()
                         expect(page.locator(".position")).to_contain_text("Qxf7#")
+                        special(page, btn, url)
                         assert not errors, errors
                         print("PASS: production browser walkthrough", browser.version)
                     except BaseException:

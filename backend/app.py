@@ -14,9 +14,10 @@ from pydantic import Field
 from starlette.background import BackgroundTask
 
 from . import db as store
-from . import ingest, jobs, reports, sync, training
+from . import ingest, jobs, reports, study, sync, training
+from .classify import classify
 from .db import CPU, MEM, ROOT, Model, Settings, db, dump, game, load, now, one, rows, settings
-from .engine import root, verify
+from .engine import verify
 
 worker: jobs.Worker
 scheduler: sync.Scheduler
@@ -91,7 +92,7 @@ def status():
         s = settings(c)
         q = rows(
             c,
-            """select j.id,j.kind,j.game,j.status,j.done,j.total,j.elapsed,j.error,j.priority,g.opponent,json_extract(j.config,'$.nodes') nodes from jobs j join games g on j.game=g.id where g.owner=? and j.kind!='verify' order by case j.status when 'running' then 0 when 'queued' then 1 when 'paused' then 2 when 'partial' then 3 when 'failed' then 4 else 5 end,j.priority desc,j.id desc limit 200""",
+            """select j.id,j.kind,j.game,j.status,j.done,j.total,j.elapsed,j.error,j.priority,g.opponent,json_extract(j.config,'$.nodes') nodes from jobs j join games g on j.game=g.id where g.owner=? and j.kind not in ('verify','branch') order by case j.status when 'running' then 0 when 'queued' then 1 when 'paused' then 2 when 'partial' then 3 when 'failed' then 4 else 5 end,j.priority desc,j.id desc limit 200""",
             s.owner,
         )
         items = training.due(c)
@@ -222,26 +223,35 @@ def pgn(gid: int, annotated: bool = False):
 
 
 class Variation(Model):
-    ply: int = Field(ge=0, le=999)
+    ply: int = Field(ge=0, le=1000)
+    prefix: list[str] = Field(default_factory=list, max_length=64)
     moves: list[str] = Field(min_length=1, max_length=128)
 
 
 @app.post("/api/games/{gid}/line")
 def branch(gid: int, data: Variation):
     with db() as c:
-        b = root(game(c, gid), data.ply)
-    fens = []
-    sans = []
-    for u in data.moves:
-        if b.is_game_over() or len(u) > 5:
-            raise ValueError("Variation continues beyond a terminal position")
-        m = b.parse_uci(u)
-        if not m:
-            raise ValueError("Null moves are not allowed")
-        sans.append(b.san(m))
-        b.push(m)
-        fens.append(b.fen())
-    return {"fens": fens, "san": sans}
+        b, _ = study.replay(game(c, gid), data.ply, data.prefix)
+    frames = study.explain(b, data.moves)
+    return {"frames": frames, "fens": [p["post"] for p in frames], "san": [p["san"] for p in frames]}
+
+
+class Explore(Model):
+    anchor: int = Field(ge=0, le=1000)
+    moves: list[str] = Field(min_length=1, max_length=64)
+    deep: bool = False
+
+
+@app.post("/api/games/{gid}/explore")
+def explore(gid: int, data: Explore):
+    with db(True) as c:
+        g = game(c, gid)
+        study.replay(g, data.anchor, data.moves)
+        s = settings(c)
+        s.preset = "Deep" if data.deep else "Preview"
+        jid = jobs.enqueue(c, g, s, 70, data.anchor, branch=data.moves)
+        j = one(c, "select status from jobs where id=?", jid)
+        return {"id": jid, "cached": j["status"] == "completed"}
 
 
 class Queue(Model):
@@ -294,15 +304,52 @@ def focus(jid: int):
     with db() as c:
         j = one(
             c,
-            "select j.* from jobs j join games g on g.id=j.game where j.id=? and g.owner=? and j.kind='focus'",
+            "select j.* from jobs j join games g on g.id=j.game where j.id=? and g.owner=? and j.kind in ('focus','branch') and j.revision=g.revision",
             jid,
             settings(c).owner,
         )
+        cfg = load(j["config"])
+        score = None
+        if j["status"] == "completed":
+            g = game(c, j["game"])
+            ps = load(g["plies"])
+            i = j["target"]
+            if j["kind"] == "branch":
+                _, ps = study.replay(g, i, cfg["branch"])
+                i = len(ps) - 1
+            row = one(c, "select history,data from results where job=?", jid)
+            if row["history"] != ps[i]["history"]:
+                raise ValueError("Analysis history mismatch")
+            previous = None
+            if i:
+                # Require compatible engine settings and the exact preceding decision history.
+                prev = c.execute(
+                    """select r.data from results r join jobs j on r.job=j.id
+                where j.game=? and j.revision=? and r.history=? and j.kind in ('branch','focus','review')
+                and json_extract(r.data,'$.played.pv[0]')=?
+                and json_extract(j.config,'$.sha')=? and json_extract(j.config,'$.nodes')=?
+                and json_extract(j.config,'$.settings.threads')=? and json_extract(j.config,'$.settings.hash')=?
+                order by j.id desc limit 1""",
+                    (
+                        g["id"],
+                        g["revision"],
+                        ps[i - 1]["history"],
+                        ps[i - 1]["uci"],
+                        cfg["sha"],
+                        cfg["nodes"],
+                        cfg["settings"]["threads"],
+                        cfg["settings"]["hash"],
+                    ),
+                ).fetchone()
+                if prev:
+                    previous = classify(ps, i - 1, load(prev[0]))
+            score = classify(ps, i, load(row["data"]), previous)
         return {
+            "score": score,
             "status": j["status"],
-            "score": load(one(c, "select data from results where job=?", jid)["data"])
-            if j["status"] == "completed"
-            else None,
+            "error": j["error"],
+            "nodes": cfg["nodes"],
+            "engine": cfg.get("engine"),
         }
 
 
@@ -432,4 +479,4 @@ def export(kind: Literal["backup", "personal"]):
         raise
 
 
-app.mount("/", StaticFiles(directory=ROOT / "frontend/dist", html=True, check_dir=False))
+app.mount("/", StaticFiles(directory=ROOT / "frontend/dist/studio", html=True, check_dir=False))

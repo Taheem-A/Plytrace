@@ -2,7 +2,28 @@
 
 Executed locally on Windows x64 on December 22–23, 2026. The live check and the isolated fixtures used different SQLite directories. No personal games or exported files are in Git.
 
-## Reproduction and results
+## Review Studio refinement, December 23
+
+The refinement started from e3cc6e3. The baseline used the already-running local server, with no restart. The existing 177-ply review required 1,495 CSS pixels of page height at 1440×900. Baseline screenshots and the consistent SQLite backup are private, ignored files under .local.
+
+| Viewport | Page height after changes | Board edge | Studio layout |
+|---|---:|---:|---|
+| 1920×1080 | 1080 | 746 | Three columns |
+| 1440×900 | 900 | 566 | Three columns |
+| 1366×768 | 768 | 448 | Three columns |
+| 1280×720 | 720 | 400 | Three columns |
+| 1024×768 | 768 | 436 | Two columns with contained scrolling |
+| 390×844 | 1438 | 366 | Stacked with Moves / Details |
+
+These dimensions came from the new production bundle in headless Chrome, using a temporary copy of a finished imported game. After the sizing changes, the real game's Overview fit at all four wide sizes without scrolling the inspector. The independent move list was 3,558 px tall internally. Checked a move-specific link to ply 41, visibility of ply 177 and return to the original board. The browser run used a temporary loopback port with sync and auto-analysis disabled. One thread and a 32 MiB hash kept work bounded. Across three observations a fresh 100,000-node-target Na3 branch took 0.47–0.65 seconds of worker elapsed time and 1.43–1.98 seconds from beginning the two clicks to the browser detecting completion. These are individual local observations, including debounce and polling, with no backlog wait. A busy worker can take longer.
+
+The snapshot held 2,070 games, 1,066 saved results, 13 completed jobs and one paused job. Content hashes for games, all non-branch jobs and results, puzzles and attempts matched before and after the branch on the copy. Read-only audit of 12 completed **active** reviews checked 1,049 plies, 2,838 legal search lines and 12 annotated PGN round trips. The 2.0 interpretation reported 34 unclassified decisions and 19 forced decisions. No old label names entered the overview. Existing exercise history and the paused job remained intact.
+
+The refinement suite uses the same `./verify.ps1` workflow. Ruff, mypy, 73 pytest cases, ESLint, 8 Vitest cases, strict TypeScript, Vite production build and Chrome 159.0.8154.113 passed. The interactive test uses actual Stockfish, including a Standard review, a branch preview and a separate Deep branch. Checks include hovering and keyboard navigation, viewport bounds, ratings, count drill-down, insufficient samples, both knight bends and reversal, pointer cancellation and off-board release, flip, reduced motion, castling, en passant, underpromotion, evidence switching, a delayed branch response released after returning to the game, and the existing practice and export flows. Synthetic search budgets exercise exceptional labels independently from live engine tests. These fixtures validate predicates, not their population frequency or human calibration.
+
+[Overview](docs/screenshots/fixture-overview.png) · [Decision](docs/screenshots/fixture-decision.png) · [Explanation](docs/screenshots/fixture-explanation.png) · [Variation](docs/screenshots/fixture-variation.png)
+
+## Original release verification
 
 | Check | Result |
 |---|---|

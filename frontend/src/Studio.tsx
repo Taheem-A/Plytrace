@@ -1,42 +1,32 @@
-import { useEffect, useRef, useState } from "react";
-import { Chess } from "chess.js";
+import { useState, useEffect, useRef, useLayoutEffect } from "react";
 import {
   ChevronLeft,
   ChevronRight,
   ChevronsLeft,
   ChevronsRight,
   FlipVertical2,
-  SkipBack,
-  SkipForward,
   ArrowLeft,
-  ArrowRight,
-  Check,
-  Download,
-  ExternalLink,
-  Copy,
-  Eye,
+  PenLine,
+  Eraser,
 } from "lucide-react";
 import {
   api,
   clock,
-  go,
   opposite,
-  pct,
   presets,
-  quality,
-  score,
   tell,
   useData,
   type Context,
   type Detail,
   type Library,
-  type Line,
-  type Score,
   type Side,
-  type Stats,
 } from "./data";
-import { Board } from "./Board";
-import { Empty, Meta, Outcome, Picker } from "./Library";
+import { Empty, Picker } from "./Library";
+import { StudyBoard, type Frame } from "./StudyBoard";
+import { Overview, Notes, Grade, Decision, impact } from "./Inspector";
+import { Meter, Trajectory, value, trusted } from "./Trajectory";
+import { useSearch } from "./useSearch";
+export { impact };
 export function Studio(ctx: Context & { id: number; start?: number }) {
   const list = useData<Library>(ctx.id ? "" : "games", ctx.id ? 0 : ctx.tick);
   const id = ctx.id || list?.games[0]?.id;
@@ -67,675 +57,794 @@ export function Studio(ctx: Context & { id: number; start?: number }) {
     </p>
   );
 }
-export function impact(s?: Score) {
-  return s && s.loss != null
-    ? s.loss + (s.tags.some((t) => t.includes("mate")) ? 1 : 0)
-    : 0;
-}
+
+type Trail = { anchor: number; frames: Frame[]; cursor: number };
+type Tutorial = {
+  scoreKey: string;
+  kind: "played" | "best";
+  frames: Frame[];
+  cursor: number;
+};
 function Review({
   g,
   start,
   status,
   refresh,
-  tick,
 }: Context & { g: Detail; start?: number }) {
   const ps = g.plies,
-    last = ps.length - 1;
-  const [i, index] = useState(Math.min(last, Math.max(0, start || 0))),
-    [before, pre] = useState(start !== undefined),
+    total = ps.length;
+  const [n, index] = useState(
+      start === undefined ? 0 : Math.min(total, Math.max(1, start + 1)) || 0,
+    ),
+    [before, pre] = useState(false),
     [side, flip] = useState<Side>(g.side || "white");
+  const [preset, choose] = useState(status.settings.preset),
+    [tab, open] = useState(start === undefined ? "Overview" : "Decision"),
+    [compactMoves, list] = useState(false);
   const [mine, filter] = useState(false),
     [guided, guide] = useState(false),
+    [subset, restrict] = useState<{ ids: number[]; name: string }>();
+  const [trail, branch] = useState<Trail>(),
+    [tutorial, explain] = useState<Tutorial>(),
     [blind, hide] = useState(false),
-    [guess, pick] = useState(""),
-    [arrows, draw] = useState(true);
-  const [preset, choose] = useState(status.settings.preset),
-    [focus, focusOn] = useState<{ id: number; i: number }>(),
-    [tab, setTab] = useState("Moves");
-  const [branch, preview] = useState<{
-    fens: string[];
-    san: string[];
-    idx: number;
-    pv: string[];
-  }>();
-  const [reviewed, mark] = useState(!!g.reviewed),
-    [notes, write] = useState(g.notes);
-  const deep = useData<{ status: string; score?: Score }>(
-    focus?.i === i ? "focus/" + focus.id : "",
-    focus && status.queue.find((j) => j.id === focus.id)?.status !== "completed"
-      ? tick
-      : -1,
+    [guess, pick] = useState("");
+  const [pen, annotate] = useState(false),
+    [clear, erase] = useState(0),
+    [overlay, draw] = useState(true),
+    [deep, check] = useState(false),
+    [attempt, retry] = useState(0);
+  const request = useRef(0),
+    active = useRef<HTMLButtonElement>(null),
+    inspector = useRef<HTMLDivElement>(null);
+  const i = Math.max(0, n - 1),
+    gameP = ps[i],
+    played = trail?.frames.slice(0, trail.cursor) || [],
+    p = trail ? played.at(-1) : gameP;
+  const anchor = trail?.anchor ?? i,
+    prefix = played.slice(0, -1).map((f) => f.uci);
+  const work = useSearch(
+    g.id,
+    anchor,
+    played.map((f) => f.uci),
+    deep,
+    attempt,
   );
-  const p = ps[i],
-    s = deep?.score || g.scores[i],
-    atStart = before && i === 0;
-  const turns = ps
-    .map((p, k) => ({ p, k, s: g.scores[k] }))
-    .filter((x) => !mine || !g.side || x.p.side === g.side);
-  const key = turns
-    .filter((x) => impact(x.s) > 0.05)
-    .sort((a, b) => impact(b.s) - impact(a.s));
-  const errors = ps.flatMap((p, k) =>
-    p.side === g.side && impact(g.scores[k]) > 0.12 ? [k] : [],
+  const separate = !!trail || deep,
+    s = separate ? work?.score : g.scores[i];
+  const scoreKey = [
+    i,
+    g.active,
+    trail?.cursor,
+    deep,
+    s?.best.pv.join(","),
+    s?.played.pv.join(","),
+  ].join(":");
+  const lesson = tutorial?.scoreKey === scoreKey ? tutorial : undefined;
+  const turns = ps.map((p, k) => ({ p, k, s: g.scores[k] }));
+  const errors = turns
+    .filter((t) => (!g.side || t.p.side === g.side) && impact(t.s) > 0.1)
+    .map((t) => t.k + 1);
+  const prev = errors.filter((k) => k < n).at(-1),
+    next = errors.find((k) => k > n);
+  const filtered = turns.filter(
+    (t) =>
+      (!mine || g.side === t.p.side) && (!subset || subset.ids.includes(t.k)),
   );
-  const prev = errors.filter((k) => k < i).at(-1),
-    next = errors.find((k) => k > i);
-  function jump(k: number, b = false) {
-    index(Math.min(last, Math.max(0, k)));
-    pre(b || k < 0);
-    preview(undefined);
+  const shown = guided
+    ? filtered
+        .filter((t) => impact(t.s) > 0.05)
+        .sort((a, b) => impact(b.s) - impact(a.s))
+    : filtered;
+  function reset() {
+    request.current++;
+    explain(undefined);
     hide(false);
     pick("");
+    check(false);
+    pre(false);
+    list(false);
+    annotate(false);
   }
-  function step(n: number) {
-    if (branch) {
-      const idx = branch.idx + n;
-      if (idx < 0) preview(undefined);
-      else if (idx < branch.fens.length) preview({ ...branch, idx });
-      return;
-    }
-    if (n > 0 && before) jump(i);
-    else jump(i + n);
+  function all() {
+    guide(false);
+    filter(false);
+    restrict(undefined);
+  }
+  function jump(x: number, keep = false) {
+    reset();
+    branch(undefined);
+    index(x);
+    open(x ? "Decision" : "Overview");
+    if (!keep && !shown.some((t) => t.k + 1 === x)) all();
+  }
+  function select(ids: number[], name: string) {
+    all();
+    restrict({ ids, name });
+    jump(ids[0] + 1, true);
+  }
+  function back() {
+    reset();
+    pre(before);
+    branch(undefined);
+    open(n ? "Decision" : "Overview");
+  }
+  function seek(k: number) {
+    if (!trail) return;
+    reset();
+    pre(before);
+    branch({ ...trail, cursor: k });
+    open("Decision");
+  }
+  function step(delta: number) {
+    request.current++;
+    if (lesson)
+      explain({
+        ...lesson,
+        cursor: Math.min(
+          lesson.frames.length,
+          Math.max(0, lesson.cursor + delta),
+        ),
+      });
+    else if (trail)
+      seek(Math.min(trail.frames.length, Math.max(0, trail.cursor + delta)));
+    else if (before && delta > 0) pre(false);
+    else jump(Math.max(0, Math.min(total, n + delta - (before ? 1 : 0))));
   }
   useEffect(() => {
-    function keydown(e: KeyboardEvent) {
-      if ((e.target as HTMLElement).matches("input,textarea,select") || blind)
+    function key(e: KeyboardEvent) {
+      if (
+        blind ||
+        e.defaultPrevented ||
+        e.ctrlKey ||
+        e.altKey ||
+        e.metaKey ||
+        (e.target as HTMLElement).matches("input,textarea,select")
+      )
         return;
+      if ((e.target as HTMLElement).closest(".promotion")) return;
       if (e.key === "ArrowRight") step(1);
       else if (e.key === "ArrowLeft") step(-1);
-      else if (e.key === "Home") jump(-1);
-      else if (e.key === "End") jump(last);
+      else if (e.key === "Home") jump(0);
+      else if (e.key === "End") jump(total);
+      else if (e.key === "Escape") back();
       else return;
       e.preventDefault();
     }
-    window.addEventListener("keydown", keydown);
-    return () => window.removeEventListener("keydown", keydown);
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
   });
-  const active = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = active.current;
-    if (el?.parentElement)
-      el.parentElement.scrollTop =
-        el.offsetTop - el.parentElement.clientHeight / 2;
-  }, [i, tab, guided, mine]);
-  const fen = branch ? branch.fens[branch.idx] : before ? p.pre : p.post;
-  const legal = blind
-    ? new Chess(p.pre).moves({ verbose: true }).map((m) => m.lan)
-    : undefined;
-  const line = before ? s?.best : s?.played;
+    if (el?.parentElement) {
+      const parent = el.parentElement;
+      parent.scrollTop =
+        el.offsetTop - parent.clientHeight / 2 + el.offsetHeight / 2;
+    }
+  }, [n, mine, guided, subset, compactMoves, shown.length, blind]);
+  useLayoutEffect(() => {
+    if (inspector.current) inspector.current.scrollTop = 0;
+  }, [n, tab, trail, lesson?.kind, blind]);
+  const displayed = n - Number((before || blind) && n > 0);
+  const mainLast = ps[displayed - 1];
+  const frame = lesson?.frames[lesson.cursor - 1],
+    future = lesson?.frames[lesson.cursor];
+  const last = lesson
+    ? (frame ?? (trail ? (played.at(-2) ?? ps[anchor - 1]) : ps[i - 1]))
+    : trail
+      ? (played.at(-1) ?? ps[anchor - 1])
+      : mainLast;
+  const fen = last?.post || g.start;
+  const observed = frame?.post === fen ? frame.observed : undefined;
+  const evidence =
+    observed ?? (future?.pre === fen ? future.preview : undefined);
+  const comparison =
+    before && !trail && !lesson && !blind && s && trusted(s) && p?.pre === fen
+      ? {
+          kind: "comparison",
+          reason: "Same-root candidates",
+          arrows: [
+            ...new Set([s.best.pv[0].slice(0, 4), s.played.pv[0].slice(0, 4)]),
+          ],
+          targets: [],
+        }
+      : undefined;
+  const v = lesson
+    ? lesson.cursor < 2
+      ? value(
+          lesson.cursor ? trusted(s)?.[lesson.kind] : trusted(s)?.best,
+          frame,
+        )
+      : value(undefined, frame)
+    : trail
+      ? value(
+          played.length
+            ? trusted(s)?.played
+            : anchor
+              ? trusted(g.scores[anchor - 1])?.played
+              : trusted(g.scores[0])?.best,
+          last,
+        )
+      : deep
+        ? value(before ? trusted(s)?.best : trusted(s)?.played, last)
+        : displayed
+          ? value(trusted(g.scores[displayed - 1])?.played, last)
+          : value(trusted(g.scores[0])?.best);
+  async function legal(root: number, path: string[], moves: string[]) {
+    const k = ++request.current;
+    try {
+      const { frames } = await api<{ frames: Frame[] }>(
+        "games/" + g.id + "/line",
+        { ply: root, prefix: path, moves },
+      );
+      if (request.current !== k) return;
+      if (
+        frames.length !== moves.length ||
+        frames.some(
+          (f, j) =>
+            f.uci !== moves[j] ||
+            f.index !== j ||
+            f.root !== frames[0].root ||
+            f.line !== frames[0].line ||
+            (j && frames[j - 1].post !== f.pre),
+        )
+      )
+        throw Error("Line mismatch");
+      return frames;
+    } catch (e) {
+      if (request.current === k) tell(String(e));
+    }
+  }
+  async function show(kind: Tutorial["kind"]) {
+    if (!s || !p) return;
+    const frames = await legal(anchor, prefix, s[kind].pv);
+    if (frames && frames[0].pre === p.pre && frames[0].root === p.history) {
+      explain({ kind, frames, scoreKey, cursor: 0 });
+      draw(true);
+      list(false);
+    }
+  }
+  async function move(u: string) {
+    if (blind) {
+      pick(u);
+      return;
+    }
+    let root = lesson || trail ? anchor : displayed;
+    const path = lesson
+      ? [...prefix, ...lesson.frames.slice(0, lesson.cursor).map((f) => f.uci)]
+      : played.map((f) => f.uci);
+    while (path.length && ps[root]?.uci === path[0]) {
+      root++;
+      path.shift();
+    }
+    if (!path.length && ps[root]?.uci === u) {
+      jump(root + 1);
+      return;
+    }
+    if (path.length >= 64) {
+      tell("Study lines are limited to 64 plies.");
+      return;
+    }
+    const frames = await legal(root, [], [...path, u]);
+    if (!frames || frames.at(-1)?.pre !== fen) return;
+    const wasBefore = before;
+    reset();
+    pre(wasBefore);
+    open("Decision");
+    branch({ anchor: root, frames, cursor: frames.length });
+  }
+  useLayoutEffect(() => {
+    const strip = inspector.current?.querySelector<HTMLElement>(".crumbs");
+    const selected = strip?.querySelector<HTMLElement>("[aria-current]");
+    if (strip && selected)
+      strip.scrollLeft +=
+        selected.getBoundingClientRect().left -
+        strip.getBoundingClientRect().left -
+        strip.clientWidth / 2;
+  }, [lesson, trail]);
   const clockAt = (c: Side) =>
     clock(
       ps
-        .slice(0, i + (before ? 0 : 1))
+        .slice(0, trail?.anchor ?? displayed)
         .filter((x) => x.side === c)
         .at(-1)?.clock ?? null,
     );
-  const player = (c: Side) => (
-    <div className="player">
+  const name = (c: Side) => (
+    <span title={g[c]} className="identity">
       <i className={"color " + c} />
-      <b>{g[c]}</b>
-      <span>{c === "white" ? g.wr : g.br}</span>
-      {g.side === c && <small>You</small>}
-      <span className="grow" />
-      {clockAt(c) !== "—" && <b className="clock">{clockAt(c)}</b>}
-    </div>
+      {g[c]}{" "}
+      <small>
+        {(c === "white" ? g.wr : g.br) || "—"} {g.side === c && "· You"}
+      </small>
+    </span>
   );
-  async function show(l: Line) {
-    const data = await api<{ san: string[]; fens: string[] }>(
-      "games/" + g.id + "/line",
-      { ply: i, moves: l.pv },
-    );
-    preview({ ...data, idx: 0, pv: l.pv });
-    pre(true);
-  }
-  async function save(done = reviewed) {
-    await api("games/" + g.id, { reviewed: done, notes });
-    mark(done);
-    refresh();
-    tell("Study saved");
-  }
-  const meter =
-    line?.e != null && !line.bound
-      ? p.side === "white"
-        ? line.e
-        : 1 - line.e
-      : null;
-  return (
-    <>
-      <div className="title compact">
-        <div>
-          <h1>
-            <a href="#library" aria-label="Back to library">
-              <ArrowLeft />
-            </a>{" "}
-            {g.side ? "vs. " : ""}
-            {g.opponent} <Outcome g={g} />
-          </h1>
-          <Meta g={g} /> · {g.result}
-        </div>
-        <div className="row">
-          <Picker
-            label="Analysis profile"
-            options={presets}
-            value={preset}
-            change={choose}
-          />
-          <button
-            className="primary"
-            disabled={!!status.engine.error}
-            onClick={async () => {
-              await api("queue", { ids: [g.id], preset });
-              refresh();
-              tell("Requested " + preset + " analysis");
-            }}
-          >
-            {g.active ? "Analyze again" : "Analyze game"}
-          </button>
-        </div>
-      </div>
-      {status.engine.error && <p className="warn">{status.engine.error}</p>}
-      <div className="studio">
-        <section className="boardArea">
-          {player(opposite(side))}
-          <div className="boardwrap">
-            {!blind && !branch && (
-              <div
-                className={"meter " + side}
-                title="Model expectation · White share"
-              >
-                <div
-                  style={{ height: meter == null ? "0" : meter * 100 + "%" }}
-                />
-                {meter == null && <small>?</small>}
-              </div>
-            )}
-            <Board
-              key={i + "-" + blind}
-              fen={fen}
-              side={side}
-              highlight={
-                branch
-                  ? branch.pv[branch.idx]
-                  : blind
-                    ? guess
-                    : before
-                      ? ""
-                      : p.uci
-              }
-              arrows={
-                before && arrows && s && !blind && !branch
-                  ? [...new Set([s.best.pv[0], p.uci])]
-                  : []
-              }
-              legal={legal}
-              choose={blind ? pick : undefined}
-            />
-          </div>
-          {player(side)}
-          {branch ? (
-            <div className="row branch">
-              <button onClick={() => preview(undefined)}>Mainline</button>
-              <span>
-                {branch.san.map((m, k) => (
-                  <button
-                    className={k === branch.idx ? "active" : ""}
-                    key={k}
-                    onClick={() => preview({ ...branch, idx: k })}
-                  >
-                    {m}
-                  </button>
-                ))}
-              </span>
-            </div>
-          ) : (
-            <div className="row position">
-              <b>
-                {before ? "Before" : "After"} {p.num}
-                {blind ? "" : p.san}
-              </b>
-              <span className="grow" />
-              {!blind && meter != null && (
-                <small title="White expected score from engine WDL">
-                  White {pct(meter)}
-                </small>
-              )}
-              {!blind && (
-                <button className="text" onClick={() => pre(!before)}>
-                  {before ? "Show played move" : "Compare before move"}{" "}
-                  <ArrowRight />
-                </button>
-              )}
-            </div>
-          )}
-          {!blind && (
-            <div className="travel card">
-              {[
-                [
-                  "Flip board",
-                  FlipVertical2,
-                  () => flip(opposite(side)),
-                  false,
-                ],
-                [
-                  "Previous error",
-                  ChevronsLeft,
-                  () => jump(prev!, true),
-                  prev == null,
-                ],
-                ["Start", SkipBack, () => jump(-1), atStart && !branch],
-                ["Previous", ChevronLeft, () => step(-1), atStart && !branch],
-                [
-                  "Next",
-                  ChevronRight,
-                  () => step(1),
-                  branch
-                    ? branch.idx === branch.fens.length - 1
-                    : i === last && !before,
-                ],
-                ["End", SkipForward, () => jump(last), i === last && !before],
-                [
-                  "Next error",
-                  ChevronsRight,
-                  () => jump(next!, true),
-                  next == null,
-                ],
-              ].map(([title, Icon, click, disabled]) => {
-                const Glyph = Icon as typeof ChevronRight;
-                return (
-                  <button
-                    key={String(title)}
-                    aria-label={String(title)}
-                    title={String(title)}
-                    onClick={click as () => void}
-                    disabled={!!disabled}
-                  >
-                    <Glyph />
-                  </button>
-                );
-              })}
-            </div>
-          )}
-          {!blind && <Timeline g={g} i={i} jump={jump} />}
-        </section>
-        <section className="inspect">
-          <div className="card">
-            <div className="pad summary">
-              <div className="row">
-                <b>{g.opening}</b>
-                <span className="grow" />
-                <small>
-                  {g.status || "Unanalyzed"} · {g.done || 0}/{g.total}
-                </small>
-              </div>
-              {g.error && <p className="warn">{g.error}</p>}
-              {g.config && (
-                <small>
-                  {g.config.engine?.name} · {g.config.nodes.toLocaleString()}{" "}
-                  nodes/search · v{g.config.version}
-                </small>
-              )}
-            </div>
-            {blind ? (
-              <div className="pad stack">
-                <h2>What would you play?</h2>
-                <p>Choose a {p.side} move on the board.</p>
-                <button className="primary" onClick={() => hide(false)}>
-                  <Eye />
-                  Reveal comparison {guess && "· " + guess}
-                </button>
-              </div>
-            ) : (
-              <>
-                <div className="tabs">
-                  {["Moves", "Decisions", "Notes"].map((t) => (
-                    <button
-                      key={t}
-                      className={tab === t ? "active" : ""}
-                      onClick={() => {
-                        setTab(t);
-                        guide(t === "Decisions");
-                        if (t === "Decisions" && g.side) filter(true);
-                      }}
-                    >
-                      {t}
-                    </button>
-                  ))}
-                </div>
-                {tab === "Notes" ? (
-                  <div className="pad stack">
-                    <textarea
-                      rows={5}
-                      aria-label="Study notes"
-                      value={notes}
-                      onChange={(e) => write(e.target.value)}
-                      placeholder="What did you notice?"
-                    />
-                    <button onClick={() => save()}>Save notes</button>
-                  </div>
-                ) : (
-                  <>
-                    <div className="row subbar">
-                      {g.side && (
-                        <label>
-                          <input
-                            type="checkbox"
-                            checked={mine}
-                            onChange={(e) => filter(e.target.checked)}
-                          />{" "}
-                          My moves only
-                        </label>
-                      )}
-                      <span className="grow" />
-                      {guided ? "Highest impact first" : "Mainline"}
-                    </div>
-                    <div
-                      className={"moves " + (guided || mine ? "single" : "")}
-                    >
-                      {(guided ? key : turns).map(({ k, p, s }) => (
-                        <button
-                          ref={k === i ? active : null}
-                          key={k}
-                          className={k === i ? "current" : ""}
-                          onClick={() => jump(k, guided)}
-                        >
-                          <small>{p.num}</small>
-                          <b>{p.san}</b>
-                          <span className={"tag " + s?.label}>{s?.label}</span>
-                          {p.clock != null && <small>{clock(p.clock)}</small>}
-                        </button>
-                      ))}
-                      {guided && !key.length && (
-                        <p>No scored mistakes here yet.</p>
-                      )}
-                    </div>
-                  </>
-                )}
-              </>
-            )}
-          </div>
-          {!blind && (
-            <div className="card pad stack">
-              <div className="row">
-                <h2>
-                  {p.num} {p.san}
-                </h2>
-                <b className={"tag " + s?.label}>{s?.label}</b>
-                <span className="grow" />
-                <button
-                  onClick={() => {
-                    jump(i, true);
-                    hide(true);
-                    window.scrollTo(0, 0);
-                  }}
-                >
-                  Guess move
-                </button>
-              </div>
-              {guess && <div>Your choice · {guess}</div>}
-              {s ? (
-                <>
-                  {deep?.score && (
-                    <div className="row">
-                      <small>Deep check · separate from game scores</small>
-                      <button
-                        className="text"
-                        onClick={() => focusOn(undefined)}
-                      >
-                        Use game result
-                      </button>
-                    </div>
-                  )}
-                  <Inspector s={s} side={p.side} show={show} />
-                </>
-              ) : (
-                <p>
-                  {g.active
-                    ? "No score yet for this decision."
-                    : "Analyze this game to compare both lines and discover practice positions."}
-                </p>
-              )}
-              {p.terminal && (
-                <b>After the move · {p.terminal.replaceAll("_", " ")}</b>
-              )}
-              {i === last && <p>{g.reason || "Recorded result " + g.result}</p>}
-              {s && (
-                <details>
-                  <summary>Search evidence</summary>
-                  {[s.best, s.played].map((l, k) => (
-                    <p key={k}>
-                      {k ? "Played" : "Preferred"} · W/D/L{" "}
-                      {l.wdl?.join(" / ") || "—"} · {l.bound ? "bound · " : ""}
-                      {l.limit.toLocaleString()} node target · {l.seconds}s ·{" "}
-                      {l.nps?.toLocaleString() || "—"} nodes/s
-                    </p>
-                  ))}
-                </details>
-              )}
-              {p.comment && (
-                <details className="wrap">
-                  <summary>PGN annotation</summary>
-                  <p>{p.comment}</p>
-                </details>
-              )}
-              {p.spent != null && <small>Time spent · {p.spent}s</small>}
-              <div className="row">
-                {s && (
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={arrows}
-                      onChange={(e) => draw(e.target.checked)}
-                    />{" "}
-                    Arrows
-                  </label>
-                )}
-                <span className="grow" />
-                <button
-                  disabled={!!status.engine.error}
-                  onClick={async () => {
-                    const [id] = await api<number[]>("queue", {
-                      ids: [g.id],
-                      preset: "Deep",
-                      ply: i,
-                    });
-                    focusOn({ i, id });
-                    refresh();
-                  }}
-                >
-                  Deep check{deep ? " · " + deep.status : ""}
-                </button>
-              </div>
-            </div>
-          )}
-          {!blind && (
-            <div className="card pad stack">
-              <h3>Move Quality {g.status !== "completed" && "· partial"}</h3>
-              {([side, opposite(side)] as Side[]).map((c) => (
-                <StatsBlock key={c} name={g[c]} s={g.stats[c]} />
-              ))}
-              <div className="row">
-                <button className="primary" onClick={() => save(!reviewed)}>
-                  <Check />
-                  {reviewed ? "Reviewed · undo" : "Mark reviewed"}
-                </button>
-                <button onClick={() => go("practice")}>Practice</button>
-              </div>
-              <div className="row">
-                <a href={"/api/games/" + g.id + "/pgn"} download>
-                  <Download />
-                  Raw PGN
-                </a>
-                <a href={"/api/games/" + g.id + "/pgn?annotated=true"} download>
-                  Annotated PGN
-                </a>
-                <button
-                  className="text"
-                  onClick={async () => {
-                    await navigator.clipboard.writeText(g.raw);
-                    tell("PGN copied");
-                  }}
-                >
-                  <Copy />
-                  Copy
-                </button>
-                {g.source && (
-                  <a href={g.source} target="_blank" rel="noreferrer">
-                    <ExternalLink />
-                    Source
-                  </a>
-                )}
-              </div>
-            </div>
-          )}
-        </section>
-      </div>
-    </>
-  );
-}
-function Inspector({
-  s,
-  side,
-  show,
-}: {
-  s: Score;
-  side: Side;
-  show: (l: Line) => void;
-}) {
-  return (
-    <>
-      {s.tags.map((t) => (
-        <b key={t} className="event">
-          {t}
-        </b>
-      ))}
-      <div className="row">
-        <small>Scores for {side}</small>
-        <span className="grow" />
-        <b>{s.loss == null ? "Uncertain" : pct(s.loss) + " loss"}</b>
-        {s.cpLoss != null && <small>{s.cpLoss} cp</small>}
-      </div>
-      {s.loss == null && (
-        <p>Bound or unstable after refinement. Excluded from quality.</p>
-      )}
-      {[
-        s.best,
-        s.played,
-        ...s.alternatives.filter(
-          (a) => ![s.best.pv[0], s.played.pv[0]].includes(a.pv[0]),
-        ),
-      ].map((l, k) => (
-        <button key={k} className="line" onClick={() => show(l)}>
-          <span>
-            <i className={"dot " + (k === 1 ? "copper" : "")} />
-            {["Preferred", "Played"][k] || "Candidate"} <b>{l.san[0]}</b>
-            <strong>{score(l)}</strong>
-          </span>
-          <small>
-            {l.san.slice(0, 9).join(" ")}
-            {l.san.length > 9 ? " …" : ""}
-          </small>
-          <small>
-            Depth {l.depth} · {l.nodes.toLocaleString()} nodes · {pct(l.e)}{" "}
-            expected {l.interruptedBound && " · last complete iteration"}
-          </small>
+  const position = blind
+    ? "Find a move"
+    : lesson
+      ? "Illustration"
+      : trail
+        ? "Variation"
+        : last
+          ? "After " + last.num + last.san
+          : "Starting position";
+  const line = lesson || trail;
+  const transport = (
+    <div className="transport">
+      {(
+        [
+          [ChevronsLeft, "Start", () => jump(0)],
+          [ChevronLeft, "Previous", () => step(-1)],
+          [ChevronRight, "Next", () => step(1)],
+          [ChevronsRight, "End", () => jump(total)],
+          [FlipVertical2, "Flip board", () => flip(opposite(side))],
+        ] as const
+      ).map(([Icon, label, fn]) => (
+        <button key={label} aria-label={label} title={label} onClick={fn}>
+          <Icon />
         </button>
       ))}
-      {(s.best.facts.length > 0 || s.played.facts.length > 0) && (
-        <div className="facts">
-          {[s.best, s.played].map(
-            (l, k) =>
-              l.facts.length > 0 && (
-                <p key={k}>
-                  <b>{k ? "Played" : "Preferred"} line</b> ·{" "}
-                  {l.facts.join(". ")}.
-                </p>
-              ),
-          )}
-        </div>
-      )}
-      <small>
-        {s.refined ? "Refined comparison. " : ""}Select a line to replay it.
-        Candidate searches are separate.
-      </small>
-    </>
-  );
-}
-export function StatsBlock({ name, s }: { name: string; s: Stats }) {
-  return (
-    <div>
-      <div className="row">
-        <b>{name}</b>
-        <span className="grow" />
-        <strong>{quality(s)}</strong>
-      </div>
-      <small>
-        {s.n} scored / {s.total} moves · {pct(s.loss)} mean loss ·{" "}
-        {s.cp?.toFixed(1) ?? "—"} mean cp ({s.cpCount})
-      </small>
-      <div className="row">
-        {Object.entries(s.labels).map(([k, n]) => (
-          <small key={k} className={"tag " + k}>
-            {k} {n}
-          </small>
-        ))}
-      </div>
     </div>
   );
-}
-function Timeline({
-  g,
-  i,
-  jump,
-}: {
-  g: Detail;
-  i: number;
-  jump: (n: number) => void;
-}) {
-  const l = g.scores[i]?.played;
   return (
-    <section className="timeline card">
-      <div className="row">
-        <b>White evaluation · played line</b>
-        <span className="grow" />
-        {l ? score(l, true) : "—"}
+    <div className="workbench">
+      <div className="gameHead">
+        <a href="#library" aria-label="Back to library">
+          <ArrowLeft />
+        </a>
+        <div className="match">
+          <div>
+            {name("white")} <b>{g.result}</b> {name("black")}
+          </div>
+          <div
+            className="gameMeta"
+            title={[g.date, g.reason, g.opening].join(" · ")}
+          >
+            {[
+              g.pool,
+              g.control,
+              g.date,
+              g.reason,
+              g.opening || "Opening unknown",
+            ]
+              .filter(Boolean)
+              .join(" · ")}
+          </div>
+        </div>
+        <small
+          className="progressText"
+          title={g.error || status.engine.error || g.status}
+        >
+          {g.reviewed ? "Reviewed · " : ""}
+          {g.status || "Not analyzed"}{" "}
+          {g.active && String(g.done) + "/" + total}
+        </small>
+        <Picker
+          label="Analysis profile"
+          options={presets}
+          value={preset}
+          change={choose}
+        />
+        <button
+          className="primary"
+          disabled={!!status.engine.error}
+          onClick={async () => {
+            await api("queue", { ids: [g.id], preset });
+            refresh();
+            tell("Requested " + preset + " analysis");
+          }}
+        >
+          {g.active ? "Analyze again" : "Analyze game"}
+        </button>
       </div>
-      <div className="plot">
-        {g.plies.map((p, k) => {
-          const l = g.scores[k]?.played,
-            c = l?.whiteCP;
-          return (
+      <div className={"desk " + (compactMoves ? "listing" : "")}>
+        <section className="arena">
+          {!blind ? (
+            <Meter
+              v={v}
+              pending={
+                lesson
+                  ? "Illustration · unscored"
+                  : separate && p && !work?.error && !s
+                    ? "Analyzing…"
+                    : undefined
+              }
+            />
+          ) : (
+            <strong>Find a move for {gameP.side}</strong>
+          )}
+          <StudyBoard
+            fen={fen}
+            position={position + fen + side}
+            side={side}
+            last={last}
+            choose={move}
+            evidence={overlay ? (evidence ?? comparison) : undefined}
+            pen={pen}
+            clear={clear}
+            terminal={!!last?.terminal}
+          />
+          {!blind ? (
+            <Trajectory g={g} n={displayed} jump={jump} />
+          ) : (
+            <p>Choose a legal move on the board.</p>
+          )}
+          <div className="boardTools">
+            <span className="position">
+              {pen ? "Pen · tap two squares" : position}
+            </span>
+            <small>
+              {clockAt("white")} / {clockAt("black")}
+            </small>
             <button
-              aria-label={"Ply " + (k + 1)}
-              key={k}
-              onClick={() => jump(k)}
-              title={p.num + p.san + " " + (l ? score(l, true) : "Unscored")}
-              className={k === i ? "cursor" : ""}
+              title="Right-drag an arrow or right-click a square. In pen mode tap two squares."
+              aria-label="Annotation mode"
+              aria-pressed={pen}
+              onClick={() => {
+                annotate(!pen);
+              }}
             >
-              {l &&
-                !l.bound &&
-                (c != null ? (
-                  <i
-                    style={{
-                      height: Math.min(49, Math.abs(c) / 12) + "%",
-                      bottom: c > 0 ? "50%" : undefined,
-                      top: c <= 0 ? "50%" : undefined,
-                      background: c > 0 ? "var(--accent)" : "var(--copper)",
-                    }}
-                  />
-                ) : (
-                  <small style={{ top: (l.whiteMate || 0) > 0 ? 0 : "60%" }}>
-                    M
-                  </small>
-                ))}
+              <PenLine />
             </button>
-          );
-        })}
+            <button
+              title="Clear annotations"
+              aria-label="Clear annotations"
+              onClick={() => erase(clear + 1)}
+            >
+              <Eraser />
+            </button>
+          </div>
+        </section>
+        {!blind && (
+          <div className="mobileNav">
+            {transport}
+            <button onClick={() => list(!compactMoves)}>
+              {compactMoves ? "Details" : "Moves"}
+            </button>
+          </div>
+        )}
+        {!blind && (
+          <section className="ledger">
+            {transport}
+            <div className="subtabs">
+              <button
+                aria-pressed={!guided}
+                onClick={() => {
+                  all();
+                  if (tab === "Notes") open(n ? "Decision" : "Overview");
+                }}
+              >
+                Moves
+              </button>
+              <button
+                aria-pressed={guided}
+                onClick={() => {
+                  restrict(undefined);
+                  guide(true);
+                  filter(!!g.side);
+                }}
+              >
+                Decisions
+              </button>
+            </div>
+            <div className="between selection">
+              {subset ? (
+                <button onClick={all}>{subset.name} ×</button>
+              ) : g.side ? (
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={mine}
+                    onChange={(e) => {
+                      filter(e.target.checked);
+                      if (e.target.checked && gameP.side !== g.side) {
+                        const t = turns.find((t) => t.p.side === g.side);
+                        if (t) jump(t.k + 1, true);
+                      }
+                    }}
+                  />{" "}
+                  My moves only
+                </label>
+              ) : (
+                <b>Mainline</b>
+              )}
+              <small>{shown.length} plies</small>
+            </div>
+            <div
+              className={"record " + (guided || mine || subset ? "one" : "")}
+              aria-label="Recorded moves"
+            >
+              {shown.map(({ p: x, k, s: r }) => (
+                <button
+                  key={k}
+                  title={[
+                    x.num + x.san,
+                    r?.label || "Not analyzed",
+                    clock(x.clock),
+                  ].join(" · ")}
+                  aria-label={"Ply " + (k + 1)}
+                  ref={k === n - 1 ? active : null}
+                  aria-current={k === n - 1 ? "step" : undefined}
+                  style={
+                    !(mine || guided || subset) && x.side === "black"
+                      ? { gridColumn: 2 }
+                      : undefined
+                  }
+                  onClick={() => jump(k + 1, true)}
+                >
+                  <small>{x.num}</small>
+                  <b>{x.san}</b>
+                  <Grade
+                    label={r?.label}
+                    compact={!(guided || mine || subset)}
+                  />
+                </button>
+              ))}
+              {!shown.length && <p>No matching moves yet.</p>}
+            </div>
+            <div className="keyMoves">
+              <button
+                aria-label="Previous key decision"
+                disabled={!prev}
+                onClick={() => jump(prev!)}
+              >
+                <ChevronLeft />
+              </button>
+              <small>{g.side ? "My key moves" : "Key moves"}</small>
+              <button
+                aria-label="Next key decision"
+                disabled={!next}
+                onClick={() => jump(next!)}
+              >
+                <ChevronRight />
+              </button>
+            </div>
+          </section>
+        )}
+        <section className={"inspect " + (blind ? "quiz" : "")}>
+          {blind ? (
+            <>
+              <h2>Guess the move</h2>
+              <p>Your choice · {guess || "Choose on board"}</p>
+              <button
+                onClick={() => {
+                  hide(false);
+                  pre(false);
+                }}
+              >
+                Reveal comparison
+              </button>
+            </>
+          ) : (
+            <>
+              <div className="viewTabs">
+                {["Overview", "Decision", "Notes"].map((t) => (
+                  <button
+                    key={t}
+                    aria-pressed={tab === t}
+                    onClick={() => {
+                      request.current++;
+                      if (t === "Overview") back();
+                      if (t === "Decision" && !n && !trail) jump(1);
+                      open(t);
+                    }}
+                  >
+                    {t}
+                  </button>
+                ))}
+              </div>
+              <div className="readout" ref={inspector}>
+                {status.engine.error && (
+                  <p className="warn">{status.engine.error}</p>
+                )}
+                {g.error && <p className="warn">{g.error}</p>}
+                <div hidden={tab !== "Notes"}>
+                  <Notes g={g} refresh={refresh} />
+                </div>
+                {tab === "Overview" && <Overview g={g} select={select} />}
+                {tab === "Decision" && (
+                  <>
+                    {line && (
+                      <div className="trail">
+                        <div className="between">
+                          <b>
+                            {lesson
+                              ? "Illustrative line"
+                              : "Variation · " +
+                                (anchor
+                                  ? ps[anchor - 1].num + ps[anchor - 1].san
+                                  : "Start")}
+                          </b>
+                          {lesson ? (
+                            <button
+                              onClick={() => {
+                                request.current++;
+                                explain(undefined);
+                              }}
+                            >
+                              {trail ? "Return to variation" : "Mainline"}
+                            </button>
+                          ) : (
+                            <button onClick={back}>Return to game</button>
+                          )}
+                        </div>
+                        {lesson && (
+                          <div className="subtabs">
+                            <button
+                              aria-pressed={lesson.kind === "played"}
+                              onClick={() => show("played")}
+                            >
+                              Played line
+                            </button>
+                            {s?.best.pv[0] !== s?.played.pv[0] && (
+                              <button
+                                aria-pressed={lesson.kind === "best"}
+                                onClick={() => show("best")}
+                              >
+                                {s?.loss == null
+                                  ? "Candidate line"
+                                  : "Better line"}
+                              </button>
+                            )}
+                          </div>
+                        )}
+                        <div className="crumbs">
+                          {line.frames.map((f, k) => (
+                            <button
+                              key={k}
+                              aria-current={
+                                k + 1 === line.cursor ? "step" : undefined
+                              }
+                              onClick={() =>
+                                lesson
+                                  ? explain({ ...lesson, cursor: k + 1 })
+                                  : seek(k + 1)
+                              }
+                            >
+                              {f.num}
+                              {f.san}
+                            </button>
+                          ))}
+                        </div>
+                        <div className="between">
+                          <button
+                            disabled={!line.cursor}
+                            onClick={() => step(-1)}
+                          >
+                            Back
+                          </button>
+                          <small>
+                            {line.cursor} / {line.frames.length}
+                          </small>
+                          <button
+                            disabled={line.cursor === line.frames.length}
+                            onClick={() => step(1)}
+                          >
+                            Forward
+                          </button>
+                        </div>
+                        {lesson && (
+                          <>
+                            <label>
+                              <input
+                                type="checkbox"
+                                checked={overlay}
+                                onChange={(e) => draw(e.target.checked)}
+                              />{" "}
+                              Show evidence
+                            </label>
+                            <p>
+                              {evidence
+                                ? (observed
+                                    ? "On board · "
+                                    : "Dashed preview · ") + evidence.reason
+                                : "End of illustration."}
+                            </p>
+                            {trail && (
+                              <button onClick={back}>Return to game</button>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    )}
+                    {p && (
+                      <>
+                        {separate && (
+                          <div className="between">
+                            <small className="searchState">
+                              {deep ? "Deep check" : "Preview"} ·{" "}
+                              {work?.cached
+                                ? "cached"
+                                : work?.status || "pending"}{" "}
+                              ·{" "}
+                              {work?.nodes?.toLocaleString() ||
+                                (deep ? "1,500,000" : "100,000")}{" "}
+                              nodes · separate
+                            </small>
+                            {deep && (
+                              <button
+                                onClick={() => {
+                                  check(false);
+                                  explain(undefined);
+                                }}
+                              >
+                                {trail ? "Preview" : "Use game result"}
+                              </button>
+                            )}
+                          </div>
+                        )}
+                        {work?.error && (
+                          <p>
+                            {work.error}{" "}
+                            <button onClick={() => retry(attempt + 1)}>
+                              Retry
+                            </button>
+                          </p>
+                        )}
+                        {comparison && (
+                          <label>
+                            <input
+                              type="checkbox"
+                              checked={overlay}
+                              onChange={(e) => draw(e.target.checked)}
+                            />{" "}
+                            Compare · teal preferred
+                            {comparison.arrows.length > 1
+                              ? " / violet played"
+                              : ""}
+                          </label>
+                        )}
+                        {guess && <small>Your choice · {guess}</small>}
+                        <Decision
+                          p={p}
+                          s={s}
+                          engine={separate ? work?.engine : g.config?.engine}
+                          show={show}
+                          guess={
+                            !trail && !lesson
+                              ? () => {
+                                  reset();
+                                  hide(true);
+                                }
+                              : undefined
+                          }
+                        />
+                        <div className="actions">
+                          {!lesson && !trail && (
+                            <button
+                              onClick={() => {
+                                request.current++;
+                                draw(true);
+                                pre(!before);
+                              }}
+                            >
+                              {before ? "After move" : "Compare before move"}
+                            </button>
+                          )}
+                          {!deep && !lesson && (
+                            <button
+                              disabled={!!status.engine.error}
+                              onClick={() => {
+                                check(true);
+                                retry(attempt + 1);
+                              }}
+                            >
+                              Deep check
+                            </button>
+                          )}
+                        </div>
+                        {!trail && n === total && (
+                          <p>
+                            {[g.reason, g.result].filter(Boolean).join(" · ")}
+                          </p>
+                        )}
+                      </>
+                    )}
+                  </>
+                )}
+              </div>
+            </>
+          )}
+        </section>
       </div>
-      <div className="row">
-        <small>1 · ±6 pawns</small>
-        <span className="grow" />
-        <small>{g.total} plies</small>
-      </div>
-    </section>
+    </div>
   );
 }
